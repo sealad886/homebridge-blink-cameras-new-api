@@ -839,6 +839,10 @@ export class NativeRecordingRuntime {
     if (!match) return selection.observed && selection.refreshAt === undefined ? { status: 'retrieved' } : { status: 'missing' };
     if (!this.hasDownloadCapacity()) return { status: 'deferred' };
     const logContext = this.observationContext(event, request.attempt);
+    const rejectClip = (invalidRoute = false): NativeRecordingAcquisitionResult => {
+      if (invalidRoute || afterClip.status !== 'retrieved') this.catalogs.get(event.moduleId)?.rejected.add(match.identity);
+      return afterClip.status === 'retrieved' ? { status: 'skipped' } : afterClip;
+    };
     let download: ReturnType<NativeStorageOwner['downloadClip']>;
     try {
       download = owner.downloadClip({ ...context, operationId: `${request.operationId}:clip` },
@@ -848,9 +852,7 @@ export class NativeRecordingRuntime {
       // can finish the local job without a new module operation or receipt.
       if (!(error instanceof BlinkOperationNotStartedError) || error.reason !== 'invalid-native-route') throw error;
       this.report('download-invalid-media', logContext);
-      this.catalogs.get(event.moduleId)?.rejected.add(match.identity);
-      if (nextClip) return { status: 'continue', eligibleAt: Date.now() };
-      return { status: 'skipped' };
+      return rejectClip(true);
     }
     this.report('download-started', logContext);
     const result = await download;
@@ -859,11 +861,7 @@ export class NativeRecordingRuntime {
     if (result.status !== 'ready') {
       this.report(`download-${result.busy ? 'command-busy' : result.reason}`, this.observationContext(event, request.attempt));
       const outcome = await this.handleAcquisitionFailure(event.moduleId, request.attempt, result);
-      if (outcome.status === 'skipped' && nextClip) {
-        this.catalogs.get(event.moduleId)?.rejected.add(match.identity);
-        return { status: 'continue', eligibleAt: Date.now() };
-      }
-      return outcome;
+      return outcome.status === 'skipped' ? rejectClip() : outcome;
     }
     const asset: DownloadedAsset = { logFlow: this.observationContext(event).flow, ...result.value, identity: match.identity, capturedAt: match.clip.capturedAt!, moduleId: event.moduleId,
       cameraId: event.cameraId, jobId: request.operationId, policyEpoch, cameraGeneration: request.cameraGeneration };

@@ -325,6 +325,38 @@ describe('native recording runtime composition', () => {
     expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(2);
   });
 
+  it.each(['route', 'download'] as const)('keeps a wake pending after an older clip fails at %s', async stage => {
+    const f = await setup({ config: { initialDelaySeconds: 0 } });
+    const older = f.media[0];
+    if (stage === 'route') {
+      f.transport.validateMediaUrl.mockImplementation(location => {
+        if (location === older.media) throw new BlinkOperationNotStartedError('invalid-native-route');
+        return location;
+      });
+    } else {
+      const download = f.transport.downloadMedia.getMockImplementation()!;
+      f.transport.downloadMedia.mockImplementation((location, options) => {
+        if (location === older.media) return Promise.reject(new OperationTimeoutError());
+        return download(location, options);
+      });
+    }
+    await jest.advanceTimersByTimeAsync(3_000);
+    const wakeAt = Date.now();
+    await f.push(f.notification('waiting-for-new-clip'));
+    await jest.advanceTimersByTimeAsync(1);
+    await until(async () => f.events.includes('download-invalid-media') && !(await f.state()).core?.operation);
+    expect((await f.state()).core?.queue).toHaveLength(1);
+    expect(f.readyMotion).not.toHaveBeenCalled();
+
+    f.media.push({ ...older, id: 102, created_at: new Date(wakeAt).toISOString(),
+      media: older.media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.events.filter(event => event === 'download-invalid-media').length === 2);
+    await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([102]);
+  });
+
   it('retries a known unsent preparation timeout without downloading the clip again', async () => {
     const f = await setup({ config: { initialDelaySeconds: 0 } });
     f.prepare.mockRejectedValueOnce(new NativeRecordingPreparationError({ phase: 'admission', deadlineExceeded: true }));
