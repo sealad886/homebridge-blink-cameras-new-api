@@ -673,8 +673,8 @@ export class NativeRecordingRuntime {
           await this.delivery;
           if (!this.failed) {
             for (const asset of this.state?.downloads ?? []) {
-              const disposition = this.clipOffers.get(asset.jobId)?.disposition;
-              if (disposition) await this.removeOwnedAsset(asset, disposition === 'not-requested' ? 'not-sent' : disposition);
+              const offer = this.clipOffers.get(asset.jobId);
+              if (offer && (offer.disposition || !offer.active)) await this.removeOwnedAsset(asset);
             }
           }
           await this.writes;
@@ -992,7 +992,8 @@ export class NativeRecordingRuntime {
           queueRetry();
           continue;
         }
-        await this.removeOwnedAsset(asset, result.status === 'uncertain' || result.reason === 'duplicate' ? 'uncertain' : 'not-sent');
+        offer.disposition ??= result.status === 'uncertain' || result.reason === 'duplicate' ? 'uncertain' : 'not-sent';
+        await this.removeOwnedAsset(asset);
       }
     })().catch(() => { this.failed = true; this.report('local-delivery-faulted'); }).finally(() => {
       this.delivering = false;

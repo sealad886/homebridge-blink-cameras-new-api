@@ -274,6 +274,54 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
   });
 
+  it('retires a known unsent clip queued for retry when the runtime stops', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 10 } });
+    await f.push(); await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    await jest.advanceTimersByTimeAsync(30_000);
+    await until(() => f.events.includes('delivery-retry-queued'));
+    const [asset] = (await f.state()).downloads;
+    await f.runtime.stop();
+    expect((await f.state()).downloads).toEqual([]);
+    await expect(fs.stat(asset.reference)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
+    expect(f.prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a terminal disposition through a failed cleanup write and advances the camera after retry', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 0 } });
+    const release = deferred<void>();
+    f.prepare.mockImplementationOnce(async () => {
+      await release.promise;
+      throw new Error('Terminal preparation failure');
+    });
+    f.media.push({ ...f.media[0], id: 102, media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    const rename = fs.rename.bind(fs);
+    const failedJournal = jest.spyOn(fs, 'rename');
+    let head: NativeRecordingRuntimeState['downloads'][number], tail: typeof head;
+    try {
+      await f.push(); await jest.advanceTimersByTimeAsync(1);
+      await until(async () => {
+        const state = await f.state();
+        return state.downloads.length === 2 && !state.core?.operation;
+      });
+      [head, tail] = (await f.state()).downloads;
+      failedJournal.mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
+        if (String(args[1]).endsWith('/state.json')) throw new Error('Delivery cleanup journal disk failure');
+        return rename(...args);
+      });
+      release.resolve();
+      await until(() => f.events.includes('local-delivery-faulted'));
+      await expect(fs.stat(head.reference)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await f.state()).downloads).toEqual([head, tail]);
+    } finally { release.resolve(); failedJournal.mockRestore(); }
+    await f.runtime.retryConnection();
+    await until(() => f.delegate.snapshot().state === 'ready');
+    expect(f.prepare.mock.calls.map(([source]) => source.filePath)).toEqual([head.reference, tail.reference]);
+    expect((await f.state()).downloads).toEqual([tail]);
+    expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
+  });
+
   it.each([true, false])('keeps a later wake pending through a catalog with only the prior clip (previously sent: %s)', async previouslySent => {
     const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 2 } });
     if (previouslySent) {
@@ -372,18 +420,42 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'acknowledged' })]);
   });
 
+  it('finds the new clip after an older conflicting identity was the only catalog entry', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0 } });
+    const older = f.media[0];
+    f.media.push({ ...older, media: older.media + '?conflicting-row=1' });
+    await jest.advanceTimersByTimeAsync(3_000);
+    const wakeAt = Date.now();
+    await f.push(f.notification('waiting-after-catalog-conflict'));
+    await jest.advanceTimersByTimeAsync(1);
+    await until(async () => f.events.includes('catalog-no-eligible-clip') && !(await f.state()).core?.operation);
+    expect((await f.state()).core?.queue).toHaveLength(1);
+    expect(f.transport.downloadMedia).not.toHaveBeenCalled();
+
+    f.media.push({ ...older, id: 102, created_at: new Date(wakeAt).toISOString(),
+      media: older.media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    expect(f.transport.downloadMedia.mock.calls.map(([url]) => url)).toEqual([f.media[2].media]);
+  });
+
   it('defers new acquisition at the recent identity limit instead of allowing a delivered clip to replay', async () => {
     const config = { initialDelaySeconds: 0, maxJobAgeSeconds: 10 };
     const owner = await setup({ config });
     await owner.runtime.stop();
     const saved = await owner.state(), now = Date.now();
     saved.consumed = Array.from({ length: 2_048 }, (_, index) =>
-      JSON.stringify([10, 20, 30, index + 1_000, 'Entry native name', index === 0 ? now - 9_800 : now]));
+      JSON.stringify([10, 20, 30, index + 1_000, 'Entry native name', index === 0 ? now - 9_001 : now]));
     const [expired, stillRecent] = saved.consumed;
     await writeOwnerOnlyJsonFile(path.join(owner.runtime.directory, 'state.json'), saved);
     const f = await setup({ config });
-    await f.push(); await jest.advanceTimersByTimeAsync(999);
-    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+    await f.push();
+    const writes = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile');
+    try {
+      await jest.advanceTimersByTimeAsync(999);
+      expect(writes).not.toHaveBeenCalledWith(path.join(f.runtime.directory, 'state.json'),
+        expect.objectContaining({ core: expect.objectContaining({ operation: expect.anything() }) }));
+    } finally { writes.mockRestore(); }
 
     await jest.advanceTimersByTimeAsync(2);
     await until(() => f.delegate.snapshot().state === 'ready');

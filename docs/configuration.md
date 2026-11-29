@@ -322,8 +322,9 @@ opportunistic early attempt requires an exact provider-timestamp match at the
 head of the camera's queue. Otherwise, the job waits until its ordinary initial-delay time before using the
 configured matching tolerance and availability retries. That fallback requires a
 catalog prepared at or after the ordinary eligibility time, subject to module
-cooldown. The configured tolerance governs retries for the triggering clip.
-An ordinary check can also recover older eligible clips beyond that tolerance.
+cooldown. A clip captured at or after the alert, within the configured tolerance,
+can satisfy its ordinary lookup. The check also recovers older eligible clips
+while keeping the bounded lookup open for a clip from the new motion.
 
 ### Recoverable media and temporary storage
 
@@ -357,7 +358,7 @@ in iCloud; verify actual saved playback during setup.
 | `initialDelaySeconds` | `60` | Integer 0–3600; initial motion-to-acquisition delay, also the fallback delay for confirmed Early Notification management |
 | `retryIntervalSeconds` | `5` | Integer 1–300; local missing-clip retry delay |
 | `maxRetries` | `10` | Integer 0–100. Retries after the first ordinary attempt. Set to zero to disable reoffers after an unrequested timeout. |
-| `matchToleranceSeconds` | `15` | Integer 0–300. Maximum timestamp distance when matching the triggering observation. |
+| `matchToleranceSeconds` | `15` | Integer 0–300. How far past the alert an ordinary lookup can find its triggering clip. |
 | `catalogRefreshSeconds` | `60` | Integer 60–3600; minimum spacing between new catalog preparations for a module |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Expires jobs and limits the age of clips eligible for catch-up. |

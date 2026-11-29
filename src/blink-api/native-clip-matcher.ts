@@ -72,8 +72,8 @@ export function matchNativeClip(options: NativeClipMatchOptions): NativeClipMatc
   if (!Number.isSafeInteger(occurredAt) || occurredAt < 0 || !Number.isSafeInteger(toleranceMs) || toleranceMs < 0) {
     return { status: 'invalid', reason: 'invalid-input' };
   }
-  const result = findNativeClips({ ...options, notBefore: Math.max(0, occurredAt - toleranceMs),
-    notAfter: Math.min(Number.MAX_SAFE_INTEGER, occurredAt + toleranceMs) });
+  const result = selectNativeClips({ ...options, notBefore: Math.max(0, occurredAt - toleranceMs),
+    notAfter: Math.min(Number.MAX_SAFE_INTEGER, occurredAt + toleranceMs) }, true);
   if (result.status !== 'found') return result;
   const distance = (candidate: NativeClipCandidate) => Math.abs(candidate.captureTimeMs - occurredAt);
   const [selected, next] = result.clips.sort((a, b) => distance(a) - distance(b));
@@ -83,6 +83,10 @@ export function matchNativeClip(options: NativeClipMatchOptions): NativeClipMatc
 
 /** List distinct, eligible clips for this camera in capture order. */
 export function findNativeClips(options: NativeClipFindOptions): NativeClipFindResult {
+  return selectNativeClips(options, false);
+}
+
+function selectNativeClips(options: NativeClipFindOptions, rejectConflicts: boolean): NativeClipFindResult {
   const { catalog, scope, camera, notBefore, notAfter } = options;
   if (!validScope(scope) || !isNativeMotionDevice(camera) || !sameScope(scope, camera)) return { status: 'invalid', reason: 'scope-mismatch' };
   if (!catalog || !Array.isArray(catalog.clips) || catalog.clips.length > 1_000 || !Array.isArray(options.devices)
@@ -122,7 +126,11 @@ export function findNativeClips(options: NativeClipFindOptions): NativeClipFindR
     }
     if (captureTimeMs < notBefore || captureTimeMs > notAfter) { eligibility.outsideWindow++; continue; }
     if (options.consumedClipIdentities?.has(identity)) { eligibility.consumed++; continue; }
-    if (collisions.has(clip.clipId)) return { status: 'ambiguous', reason: 'conflicting-clip-identity' };
+    if (collisions.has(clip.clipId)) {
+      if (rejectConflicts) return { status: 'ambiguous', reason: 'conflicting-clip-identity' };
+      eligibility.invalidMetadata++;
+      continue;
+    }
     candidates.set(identity, { clip: { ...clip }, manifestId, identity, captureTimeMs });
   }
   if (!candidates.size) return { status: 'missing', eligibility };
