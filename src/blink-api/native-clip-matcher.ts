@@ -25,16 +25,24 @@ export interface NativeClipEligibility {
   consumed: number;
 }
 
-export type NativeClipMatchResult = {
-  status: 'matched';
+export interface NativeClipCandidate {
   clip: NativeStorageClip;
   manifestId: number;
   identity: string;
   captureTimeMs: number;
-  deltaMs: number;
-} | { status: 'missing'; eligibility: NativeClipEligibility }
+}
+
+type NativeClipSelectionFailure = { status: 'missing'; eligibility: NativeClipEligibility }
   | { status: 'ambiguous'; reason: 'duplicate-device-name' | 'conflicting-clip-identity' | 'equidistant-clips' }
   | { status: 'invalid'; reason: 'scope-mismatch' | 'unknown-camera' | 'invalid-input' };
+
+export type NativeClipMatchResult = ({ status: 'matched'; deltaMs: number } & NativeClipCandidate) | NativeClipSelectionFailure;
+
+export type NativeClipFindOptions = Omit<NativeClipMatchOptions, 'occurredAt' | 'toleranceMs'> & {
+  notBefore: number;
+  notAfter: number;
+};
+export type NativeClipFindResult = { status: 'found'; clips: NativeClipCandidate[] } | NativeClipSelectionFailure;
 
 const positiveId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256;
@@ -59,12 +67,27 @@ export function nativeClipIdentity(scope: NativeClipCatalogScope, clip: NativeSt
  * and notification-created_at is not promoted to a measured physical PIR time.
  */
 export function matchNativeClip(options: NativeClipMatchOptions): NativeClipMatchResult {
-  const { catalog, scope, camera } = options;
+  const { scope, camera, occurredAt, toleranceMs } = options;
+  if (!validScope(scope) || !isNativeMotionDevice(camera) || !sameScope(scope, camera)) return { status: 'invalid', reason: 'scope-mismatch' };
+  if (!Number.isSafeInteger(occurredAt) || occurredAt < 0 || !Number.isSafeInteger(toleranceMs) || toleranceMs < 0) {
+    return { status: 'invalid', reason: 'invalid-input' };
+  }
+  const result = findNativeClips({ ...options, notBefore: Math.max(0, occurredAt - toleranceMs),
+    notAfter: Math.min(Number.MAX_SAFE_INTEGER, occurredAt + toleranceMs) });
+  if (result.status !== 'found') return result;
+  const distance = (candidate: NativeClipCandidate) => Math.abs(candidate.captureTimeMs - occurredAt);
+  const [selected, next] = result.clips.sort((a, b) => distance(a) - distance(b));
+  if (next && distance(selected) === distance(next)) return { status: 'ambiguous', reason: 'equidistant-clips' };
+  return { status: 'matched', ...selected, deltaMs: selected.captureTimeMs - occurredAt };
+}
+
+/** List distinct, eligible clips for this camera in capture order. */
+export function findNativeClips(options: NativeClipFindOptions): NativeClipFindResult {
+  const { catalog, scope, camera, notBefore, notAfter } = options;
   if (!validScope(scope) || !isNativeMotionDevice(camera) || !sameScope(scope, camera)) return { status: 'invalid', reason: 'scope-mismatch' };
   if (!catalog || !Array.isArray(catalog.clips) || catalog.clips.length > 1_000 || !Array.isArray(options.devices)
     || options.devices.length > 1_000 || options.devices.some(device => !isNativeMotionDevice(device))
-    || !Number.isSafeInteger(options.occurredAt) || options.occurredAt < 0
-    || !Number.isSafeInteger(options.toleranceMs) || options.toleranceMs < 0) return { status: 'invalid', reason: 'invalid-input' };
+    || !Number.isSafeInteger(notBefore) || notBefore < 0 || !Number.isSafeInteger(notAfter) || notAfter < notBefore) return { status: 'invalid', reason: 'invalid-input' };
   const devices = options.devices.filter(device => isNativeMotionDevice(device) && sameScope(scope, device));
   if (!devices.some(device => deviceIdentity(device) === deviceIdentity(camera) && device.cameraId === camera.cameraId && device.nativeName === camera.nativeName)) {
     return { status: 'invalid', reason: 'unknown-camera' };
@@ -87,7 +110,7 @@ export function matchNativeClip(options: NativeClipMatchOptions): NativeClipMatc
     else fingerprints.set(clip.clipId, signature);
   }
 
-  const candidates = new Map<string, { clip: NativeStorageClip; captureTimeMs: number; deltaMs: number }>();
+  const candidates = new Map<string, NativeClipCandidate>();
   for (const clip of catalog.clips) {
     if (!clip || typeof clip.deviceName !== 'string') { eligibility.invalidMetadata++; continue; }
     if (clip.networkId !== scope.networkId) { eligibility.wrongNetwork++; continue; }
@@ -97,18 +120,12 @@ export function matchNativeClip(options: NativeClipMatchOptions): NativeClipMatc
     if (!identity || captureTimeMs === null || typeof clip.mediaUrl !== 'string' || !clip.mediaUrl.length || clip.mediaUrl.length > 8_192) {
       eligibility.invalidMetadata++; continue;
     }
-    const deltaMs = captureTimeMs - options.occurredAt;
-    if (Math.abs(deltaMs) > options.toleranceMs) { eligibility.outsideWindow++; continue; }
+    if (captureTimeMs < notBefore || captureTimeMs > notAfter) { eligibility.outsideWindow++; continue; }
     if (options.consumedClipIdentities?.has(identity)) { eligibility.consumed++; continue; }
     if (collisions.has(clip.clipId)) return { status: 'ambiguous', reason: 'conflicting-clip-identity' };
-    candidates.set(identity, { clip, captureTimeMs, deltaMs });
+    candidates.set(identity, { clip: { ...clip }, manifestId, identity, captureTimeMs });
   }
-  const ordered = [...candidates].sort((a, b) => Math.abs(a[1].deltaMs) - Math.abs(b[1].deltaMs));
-  if (!ordered.length) return { status: 'missing', eligibility };
-  if (ordered[1] && Math.abs(ordered[0][1].deltaMs) === Math.abs(ordered[1][1].deltaMs)) return { status: 'ambiguous', reason: 'equidistant-clips' };
-  const [identity, selected] = ordered[0];
-  return {
-    status: 'matched', clip: { ...selected.clip }, manifestId,
-    identity, captureTimeMs: selected.captureTimeMs, deltaMs: selected.deltaMs,
-  };
+  if (!candidates.size) return { status: 'missing', eligibility };
+  return { status: 'found', clips: [...candidates.values()]
+    .sort((a, b) => a.captureTimeMs - b.captureTimeMs || a.clip.clipId - b.clip.clipId) };
 }

@@ -47,6 +47,14 @@ function prepared(selected: CameraRecordingConfiguration, audioActive: boolean):
     get disposed() { return disposed; }, dispose: () => { disposed = true; } };
 }
 
+async function acknowledgeClip(delegate: NativeRecordingDelegate, streamId = 1): Promise<void> {
+  const stream = delegate.handleRecordingStreamRequest(streamId);
+  expect((await stream.next()).done).toBe(false);
+  expect((await stream.next()).value?.isLast).toBe(true);
+  expect((await stream.next()).done).toBe(true);
+  delegate.acknowledgeStream(streamId);
+}
+
 describe('native recording runtime composition', () => {
   const itIfPosix = process.platform === 'win32' || typeof process.getuid !== 'function' ? it.skip : it;
   let root: string;
@@ -186,6 +194,144 @@ describe('native recording runtime composition', () => {
       media, notification, push, state, remoteSave, cornerReady, releaseOwnership, rebind, devices, earlyProvider, settingWrites, settingReceipts,
       originalsPath };
   }
+
+  it('collects a camera backlog, serializes that camera, and overlaps HomeKit feeds across cameras', async () => {
+    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0, matchToleranceSeconds: 0 } });
+    const corner = f.devices[1].recording()!;
+    const oldest = f.media[0];
+    const row = (id: number, capturedAt: number, name = oldest.device_name) => ({
+      ...oldest, id, device_name: name, created_at: new Date(capturedAt).toISOString(),
+      media: oldest.media.replace('/request/101/', '/request/' + id + '/'),
+    });
+    const clipAck = async (stream: ReturnType<NativeRecordingDelegate['handleRecordingStreamRequest']>,
+      delegate: NativeRecordingDelegate, streamId: number, clipId: number) => {
+      const clip = await stream.next();
+      expect(clip.value).toEqual({ data: Buffer.from('downloaded ' + row(clipId, 0).media), isLast: true });
+      expect((await stream.next()).done).toBe(true);
+      delegate.acknowledgeStream(streamId);
+    };
+    f.prepare.mockImplementation(async (input, selected, audioActive) => ({ ...prepared(selected, audioActive),
+      fragments: [{ data: await fs.readFile(input.filePath), startMs: 0, durationMs: 1000 }] }));
+    await jest.advanceTimersByTimeAsync(4_000);
+    const firstWake = Date.now();
+    f.media.unshift(row(102, firstWake), row(106, firstWake - 5_000), row(107, firstWake, 'Corner native name'));
+    await f.push(f.notification('entry-wake'));
+    await f.push(f.notification('corner-wake', { camera: '41' }));
+    await jest.advanceTimersByTimeAsync(100);
+    await until(async () => {
+      const state = await f.state();
+      return state.downloads.length === 3 && f.delegate.snapshot().state === 'ready' && corner.snapshot().state === 'ready';
+    });
+    expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(1);
+    expect(f.transport.downloadMedia.mock.calls.map(([url]) => url)).not.toContain(row(106, 0).media);
+    const entryFirst = f.delegate.handleRecordingStreamRequest(11);
+    const cornerFirst = corner.handleRecordingStreamRequest(21);
+    expect((await entryFirst.next()).done).toBe(false);
+    expect((await cornerFirst.next()).done).toBe(false);
+    expect([f.delegate.snapshot().state, corner.snapshot().state]).toEqual(['streaming', 'streaming']);
+
+    await jest.advanceTimersByTimeAsync(60_001);
+    f.media.push(row(103, Date.now()));
+    await f.push(f.notification('entry-wakes-again'));
+    await jest.advanceTimersByTimeAsync(1);
+    await until(async () => (await f.state()).downloads.length === 4);
+    expect(f.delegate.snapshot().state).toBe('streaming');
+    expect((await f.state()).deliveryReceipts).toBeUndefined();
+    await expect(f.delegate.handleRecordingStreamRequest(12).next()).rejects.toBeInstanceOf(HDSProtocolError);
+
+    await clipAck(entryFirst, f.delegate, 11, 101);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    const entrySecond = f.delegate.handleRecordingStreamRequest(12);
+    expect((await entrySecond.next()).done).toBe(false);
+    expect(corner.snapshot().state).toBe('streaming');
+    await clipAck(entrySecond, f.delegate, 12, 102);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    const entryThird = f.delegate.handleRecordingStreamRequest(13);
+    expect((await entryThird.next()).done).toBe(false);
+    await clipAck(entryThird, f.delegate, 13, 103);
+    await cornerFirst.return(undefined);
+    await until(async () => (await f.state()).downloads.length === 0);
+    expect((await f.state()).deliveryReceipts?.map(receipt => receipt.status).sort()).toEqual([
+      'acknowledged', 'acknowledged', 'acknowledged', 'uncertain',
+    ]);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(4);
+  });
+
+  it('reoffers a clip once when Home never requested it and records a known unsent result on exhaustion', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 10 } });
+    await f.push(); await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    expect((await f.state()).deliveryReceipts).toBeUndefined();
+    await jest.advanceTimersByTimeAsync(30_000);
+    await until(() => f.events.includes('delivery-retry-queued'));
+    expect((await f.state()).downloads).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(6_000);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    await jest.advanceTimersByTimeAsync(30_000);
+    await until(async () => (await f.state()).downloads.length === 0);
+    expect(f.prepare).toHaveBeenCalledTimes(2);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
+  });
+
+  it('keeps a later wake pending when a fresh catalog still only contains the previous delivered clip', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 2 } });
+    await f.push(f.notification('first')); await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    await acknowledgeClip(f.delegate);
+    await until(async () => (await f.state()).downloads.length === 0 && !(await f.state()).core?.operation);
+
+    await jest.advanceTimersByTimeAsync(3_000);
+    const nextWakeAt = Date.now();
+    await f.push(f.notification('second'));
+    await jest.advanceTimersByTimeAsync(60_000);
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['second']);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date(nextWakeAt).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+  });
+
+  it('retries a known unsent preparation timeout without downloading the clip again', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0 } });
+    f.prepare.mockRejectedValueOnce(new NativeRecordingPreparationError({ phase: 'admission', deadlineExceeded: true }));
+    await f.push(); await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.events.includes('delivery-retry-queued'));
+    expect(f.readyMotion).not.toHaveBeenCalled();
+    expect((await f.state()).downloads).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(6_000);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    await acknowledgeClip(f.delegate);
+    await until(async () => (await f.state()).downloads.length === 0);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'acknowledged' })]);
+  });
+
+  it('defers new acquisition at the recent identity limit instead of allowing a delivered clip to replay', async () => {
+    const config = { initialDelaySeconds: 0, maxJobAgeSeconds: 10 };
+    const owner = await setup({ config });
+    await owner.runtime.stop();
+    const saved = await owner.state(), now = Date.now();
+    saved.consumed = Array.from({ length: 2_048 }, (_, index) =>
+      JSON.stringify([10, 20, 30, index + 1_000, 'Entry native name', index === 0 ? now - 9_800 : now]));
+    const [expired, stillRecent] = saved.consumed;
+    await writeOwnerOnlyJsonFile(path.join(owner.runtime.directory, 'state.json'), saved);
+    const f = await setup({ config });
+    await f.push(); await jest.advanceTimersByTimeAsync(999);
+    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(2);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    const identities = (await f.state()).consumed;
+    expect(identities).toHaveLength(2_048);
+    expect(identities).not.toContain(expired);
+    expect(identities).toContain(stillRecent);
+  });
 
   it('restores an exhausted real receiver on explicit retry without rebinding or losing durable ownership and acknowledgments', async () => {
     class Worker implements FcmWorkerHandle {
@@ -632,6 +778,7 @@ describe('native recording runtime composition', () => {
     const f = await setup({ storagePath: linked });
     expect(f.runtime.cacheDirectory).toBe(await fs.realpath(f.runtime.cacheDirectory));
     await f.push(); await jest.advanceTimersByTimeAsync(60_000); await until(() => f.events.includes('offered'));
+    await acknowledgeClip(f.delegate);
     await until(async () => (await f.state()).downloads.length === 0);
     expect(await fs.readdir(f.runtime.cacheDirectory)).toEqual([]);
     await f.runtime.stop();
@@ -1453,7 +1600,7 @@ describe('native recording runtime composition', () => {
     expect(await fs.readFile(f.originalsPath, 'utf8')).toBe(before);
   });
 
-  it('does not replay a nearby unconsumed previous clip when the new immediate clip is still missing', async () => {
+  it('waits for an ordinary catalog before collecting nearby unconsumed clips after an early miss', async () => {
     const f = await setup({ earlyNotification: true });
     await jest.advanceTimersByTimeAsync(10_000);
     const occurredAt = Date.now();
@@ -1470,8 +1617,9 @@ describe('native recording runtime composition', () => {
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('offered'));
     expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(2);
-    const consumed = (await f.state()).consumed.map(value => JSON.parse(value));
-    expect(consumed).toEqual([expect.arrayContaining([102])]);
+    await jest.advanceTimersByTimeAsync(1);
+    await until(async () => (await f.state()).consumed.length === 2);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
   });
 
   it('does not promote the early cached clip when a fallback catalog request is refused', async () => {
@@ -1489,9 +1637,10 @@ describe('native recording runtime composition', () => {
     f.media.push({ ...f.media[0], id: 102, created_at: new Date(occurredAt).toISOString(),
       media: '/api/v1/accounts/10/networks/20/sync_modules/30/local_storage/manifest/91/clip/request/102/' });
     await jest.advanceTimersByTimeAsync(60_000); await until(() => f.events.includes('offered'));
-    const consumed = (await f.state()).consumed.map(value => JSON.parse(value));
-    expect(consumed).toEqual([expect.arrayContaining([102])]);
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await until(async () => (await f.state()).consumed.length === 2);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -1520,7 +1669,7 @@ describe('native recording runtime composition', () => {
     expect(flows[0]).toMatch(/^flow-[a-f0-9]{10}$/);
   });
 
-  it('keeps the transient source through repair and reports one repaired offer before cleanup', async () => {
+  it('keeps the transient source through repair and removes it after the Home hub acknowledges it', async () => {
     const f = await setup(); f.delegate.updateRecordingAudioActive(true);
     let finishRepair!: () => void;
     const repairing = new Promise<void>(resolve => { finishRepair = resolve; });
@@ -1540,6 +1689,8 @@ describe('native recording runtime composition', () => {
     expect(f.events).not.toContain('delivery-not-offered-preparation-failed');
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
     expect(f.readyMotion.mock.calls.filter(([active]) => active)).toHaveLength(1);
+    expect((await fs.stat(source)).isFile()).toBe(true);
+    await acknowledgeClip(f.delegate);
     await until(async () => (await f.state()).downloads.length === 0);
     await expect(fs.stat(source)).rejects.toMatchObject({ code: 'ENOENT' });
   });
@@ -2491,6 +2642,8 @@ describe('native recording runtime composition', () => {
         expect((await f.state()).downloads[0]?.reference).toBe(reference);
         expect((await fs.stat(reference!)).isFile()).toBe(true);
         held.resolve(prepared(configuration(), false));
+        await until(() => f.delegate.snapshot().state === 'ready');
+        await acknowledgeClip(f.delegate);
         await until(async () => (await f.state()).downloads.length === 0);
         expect(f.prepare).toHaveBeenCalledTimes(1);
       } else {

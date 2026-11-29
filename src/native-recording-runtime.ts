@@ -9,7 +9,7 @@ import { supportsEarlyNotificationControl } from './blink-api/domain-validation'
 import { FcmEventSource, type FcmEventSourceOptions } from './blink-api/fcm/source';
 import type { FcmNotification, FcmReceiverState, FcmScope, FirebaseConfig } from './blink-api/fcm/types';
 import { decodeBlinkMotionMessage, isBlinkMotionDevice, isNativeMotionDevice, type BlinkMotionDevice, type NativeMotionDevice } from './blink-api/motion-events';
-import { matchNativeClip, type NativeClipEligibility } from './blink-api/native-clip-matcher';
+import { findNativeClips, matchNativeClip, type NativeClipEligibility } from './blink-api/native-clip-matcher';
 import { NativeStorageOwner, type NativeStorageCatalog, type NativeStorageScope, type NativeStorageState,
   type NativeStorageTerminal, type NativeStoredMedia } from './blink-api/native-storage';
 import { readOwnerOnlyJsonFile, readOwnerOnlyTextFile, writeOwnerOnlyJsonFile } from './blink-api/secure-json-file';
@@ -77,6 +77,18 @@ interface DownloadedAsset {
   reference: string; bytes: number; sha256: string; identity: string; capturedAt: string;
   moduleId: string; cameraId: string; jobId: string; policyEpoch: number; cameraGeneration: number;
 }
+type ClipDeliveryStatus = 'acknowledged' | 'not-sent' | 'uncertain';
+interface ClipDeliveryReceipt {
+  identitySha256: string;
+  status: ClipDeliveryStatus;
+  recordedAt: number;
+}
+interface ClipOffer {
+  attempts: number;
+  active: boolean;
+  retryAt: number;
+  disposition?: ClipDeliveryStatus | 'not-requested';
+}
 export interface NativeRecordingRuntimeState {
   version: 1;
   scope: FcmScope;
@@ -89,6 +101,7 @@ export interface NativeRecordingRuntimeState {
   /** Local cooldown after provider refusal or completed busy command. */
   refusedUntil: Record<string, number>;
   downloads: DownloadedAsset[];
+  deliveryReceipts?: ClipDeliveryReceipt[];
 }
 export interface NativeRecordingRuntimeOptions {
   client: RuntimeClient;
@@ -107,6 +120,8 @@ export interface NativeRecordingRuntimeOptions {
 
 const MAX_STATE_BYTES = 4 * 1024 * 1024;
 const MAX_PERSISTED_DOWNLOADS = 1_024;
+const MAX_CONSUMED_CLIPS = 2_048;
+const MAX_DELIVERY_RECEIPTS = 2_048;
 /** Serialize actual file replacement across runtime generations, including late writes. */
 const stateFileWrites = new Map<string, Promise<void>>();
 const pendingEarlyNotificationDiscards = new Map<string, Set<string>>();
@@ -128,8 +143,9 @@ export class NativeRecordingRuntime {
   private readonly owners = new Map<string, NativeStorageOwner>();
   private readonly devices = new Map<string, NativeRuntimeDevice>();
   private readonly matchingDevices: readonly NativeMotionDevice[];
-  private readonly catalogs = new Map<string, { catalog: NativeStorageCatalog; startedAt: number }>();
+  private readonly catalogs = new Map<string, { catalog: NativeStorageCatalog; startedAt: number; rejected: Set<string> }>();
   private readonly epochs = new Map<string, number>();
+  private readonly earlierClipCatalogs = new Map<string, number>();
   private readonly enabledSince = new Map<string, number>();
   private readonly earlyNotificationOffSince = new Map<string, number>();
   private earlyNotificationOriginals?: EarlyNotificationOriginals;
@@ -141,6 +157,7 @@ export class NativeRecordingRuntime {
   private failed = false;
   private deliveryTimer?: ReturnType<typeof globalThis.setTimeout>;
   private delivering = false;
+  private deliveryWakePending = false;
   private delivery?: Promise<void>;
   private stopping?: Promise<void>;
   private recovery?: Promise<void>;
@@ -149,6 +166,7 @@ export class NativeRecordingRuntime {
   private cacheBytes = 0;
   private readonly unclaimedClips = new Map<string, NativeStoredMedia>();
   private readonly pendingClipIndexes = new Map<string, DownloadedAsset>();
+  private readonly clipOffers = new Map<string, ClipOffer>();
   private releaseOwnership?: (options?: RequestOptions) => Promise<void>;
   private writerReleased = false;
   readonly directory: string;
@@ -205,11 +223,18 @@ export class NativeRecordingRuntime {
     if (!this.state || this.state.version !== 1 || !this.state.scope || this.state.scope.accountId !== this.options.scope.accountId
       || this.state.scope.clientId !== this.options.scope.clientId || this.state.scope.tier !== this.options.scope.tier
       || !this.state.nativeByModule || typeof this.state.nativeByModule !== 'object' || Array.isArray(this.state.nativeByModule)
-      || !Array.isArray(this.state.consumed) || this.state.consumed.length > 2_048 || this.state.consumed.some(id => typeof id !== 'string' || id.length > 1024)
+      || !Array.isArray(this.state.consumed) || this.state.consumed.length > MAX_CONSUMED_CLIPS
+      || this.state.consumed.some(id => typeof id !== 'string' || id.length > 1024)
       || !this.state.catalogStartedAt || typeof this.state.catalogStartedAt !== 'object' || Array.isArray(this.state.catalogStartedAt)
       || Object.values(this.state.catalogStartedAt).some(at => !Number.isSafeInteger(at) || at < 0)
       || !this.state.refusedUntil || typeof this.state.refusedUntil !== 'object' || Array.isArray(this.state.refusedUntil)
       || Object.values(this.state.refusedUntil).some(at => !Number.isSafeInteger(at) || at < 0)
+      || (this.state.deliveryReceipts !== undefined && (!Array.isArray(this.state.deliveryReceipts)
+        || this.state.deliveryReceipts.length > MAX_DELIVERY_RECEIPTS
+        || this.state.deliveryReceipts.some(receipt => !receipt || typeof receipt.identitySha256 !== 'string'
+          || !/^[0-9a-f]{64}$/.test(receipt.identitySha256)
+          || !['acknowledged', 'not-sent', 'uncertain'].includes(receipt.status)
+          || !Number.isSafeInteger(receipt.recordedAt) || receipt.recordedAt < 0)))
       || !Array.isArray(this.state.downloads)) throw new Error('Invalid scoped native recording state');
     this.releaseOwnership = this.options.client.configureRemoteOperationOwnership({ scope: this.options.scope,
       restoredState: this.state.remoteOperations, restoredNativeStorage: Object.values(this.state.nativeByModule),
@@ -253,12 +278,17 @@ export class NativeRecordingRuntime {
         for (const owner of this.owners.values()) await owner.abandonExpired();
         this.report('operation-locally-abandoned');
       },
-      onJobFinished: result => { this.epochs.delete(observationKey(result.observation)); this.report(`job-${result.outcome}`, this.observationContext(result.observation, result.attempts)); },
+      onJobFinished: result => {
+        const key = observationKey(result.observation);
+        this.epochs.delete(key);
+        this.earlierClipCatalogs.delete(key);
+        this.report(`job-${result.outcome}`, this.observationContext(result.observation, result.attempts));
+      },
     });
     // Old permission-period work is never republished. Its cancelled head retains
     // remote uncertainty only within the original finite local lease.
     for (const job of this.core.snapshot().queue) await this.core.cancelCamera(job.observation.moduleId, job.observation.cameraId);
-    for (const asset of [...this.state.downloads]) await this.removeOwnedAsset(asset);
+    for (const asset of [...this.state.downloads]) await this.removeOwnedAsset(asset, 'uncertain');
     await this.reconcileCache();
     await this.countCache();
     this.source = (this.options.eventSourceFactory ?? (config => new FcmEventSource(config)))({
@@ -605,6 +635,14 @@ export class NativeRecordingRuntime {
   deliveryOutcome(outcome: string, cameraId?: string, event?: NativeRecordingDeliveryEvent): void {
     const device = [...this.devices.values()].find(item => item.binding.cameraId === cameraId);
     this.report(`home-${outcome}`, { camera: device?.binding.nativeName, flow: event?.metadata?.logFlow });
+    const metadata = event?.metadata;
+    const offer = metadata && this.clipOffers.get(metadata.jobId);
+    if (offer?.active && this.state.downloads.some(asset => asset.cameraId === cameraId
+      && asset.jobId === metadata?.jobId && asset.identity === metadata?.clipIdentity)) {
+      if (outcome === 'transport-acknowledged') offer.disposition = 'acknowledged';
+      else if (outcome === 'not-requested') offer.disposition = 'not-requested';
+      else if (['closed', 'cancelled', 'uncertain'].includes(outcome)) offer.disposition = 'uncertain';
+    }
     this.pumpDelivery();
   }
 
@@ -635,6 +673,12 @@ export class NativeRecordingRuntime {
             ...[...this.devices.values()].map(device => device.recording()?.invalidateDelivery()), ...this.policyChanges]);
           results.push(...await Promise.allSettled([this.core?.stop()]));
           await this.delivery;
+          if (!this.failed) {
+            for (const asset of this.state?.downloads ?? []) {
+              const disposition = this.clipOffers.get(asset.jobId)?.disposition;
+              if (disposition) await this.removeOwnedAsset(asset, disposition === 'not-requested' ? 'not-sent' : disposition);
+            }
+          }
           await this.writes;
           const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
           if (failed) throw failed.reason;
@@ -687,20 +731,35 @@ export class NativeRecordingRuntime {
     this.report(result === 'accepted' ? 'acquisition-queued' : `motion-job-${result}`, context);
   }
 
-  private matching(event: NativeRecordingObservation, fallbackAt?: number) {
+  private catalogSelection(event: NativeRecordingObservation, fallbackAt?: number) {
     const device = [...this.devices.values()].find(item => item.binding.cameraId === event.cameraId && item.nativeStorage?.moduleId === event.moduleId);
     const cached = this.catalogs.get(event.moduleId);
-    if (!device || !cached) return;
+    const enabledAt = this.enabledSince.get(event.cameraId);
+    const now = Date.now();
+    if (!device || !cached || enabledAt === undefined || enabledAt > now) return;
     const camera: NativeMotionDevice = { ...device.binding, ...device.nativeStorage! };
-    return matchNativeClip({ catalog: cached.catalog, camera,
-      devices: this.matchingDevices,
-      // The provider has not proved whether a late notification's timestamp is
-      // the clip start. Before the ordinary delay, import only an exact match.
-      scope: { ...camera }, occurredAt: event.occurredAt,
-      // A refused newer request cannot make the old successful catalog fresh.
-      toleranceMs: fallbackAt !== undefined && cached.startedAt < fallbackAt
-        ? 0 : this.options.config.matchToleranceMs,
-      consumedClipIdentities: new Set(this.state.consumed) });
+    const options = { catalog: cached.catalog, camera, scope: camera, devices: this.matchingDevices };
+    const all = findNativeClips({ ...options,
+      notBefore: Math.max(0, enabledAt, now - this.options.config.maxJobAgeMs), notAfter: now });
+    if (all.status !== 'found') return all;
+    const consumed = new Set([...this.state.consumed, ...this.state.downloads.map(asset => asset.identity)]);
+    const clips = all.clips.filter(clip => !cached.rejected.has(clip.identity));
+    const pending = clips.filter(clip => !consumed.has(clip.identity));
+    if (fallbackAt !== undefined && cached.startedAt < fallbackAt) {
+      // Only a unique exact match can be used in the opportunistic early pass.
+      const exact = matchNativeClip({ ...options, occurredAt: event.occurredAt, toleranceMs: 0 });
+      const eligible = exact.status === 'matched' ? pending.filter(clip => clip.identity === exact.identity) : [];
+      return { status: 'found' as const, clips: eligible,
+        observed: exact.status === 'matched' && clips.some(clip => clip.identity === exact.identity),
+        refreshAt: pending.length > eligible.length ? fallbackAt : undefined };
+    }
+    const earlierCatalog = this.earlierClipCatalogs.get(observationKey(event));
+    // A nearby older clip can belong to a previous trigger. A wake that picked
+    // one up gets at least one subsequent catalog to catch its own later clip.
+    const observed = (earlierCatalog !== undefined && cached.startedAt > earlierCatalog)
+      || clips.some(clip => clip.captureTimeMs >= event.occurredAt
+        && clip.captureTimeMs - event.occurredAt <= this.options.config.matchToleranceMs);
+    return { status: 'found' as const, clips: pending, observed, refreshAt: undefined };
   }
 
   private earliest(event: NativeRecordingObservation, fallbackAt?: number): number {
@@ -711,9 +770,9 @@ export class NativeRecordingRuntime {
       || remote.storage.some(owner => isRemoteOperationLeaseActive(owner.expiresAt)) || !this.currentScope()) return Date.now() + 1000;
     if ((this.state.refusedUntil[event.moduleId] ?? 0) > Date.now()) return this.state.refusedUntil[event.moduleId];
     const device = [...this.devices.values()].find(item => item.binding.cameraId === event.cameraId && item.nativeStorage?.moduleId === event.moduleId);
-    if (!device?.recording()?.available || this.state.downloads.some(asset => asset.cameraId === event.cameraId)
-      || !this.hasDownloadCapacity()) return Date.now() + 1000;
-    if (this.matching(event, fallbackAt)?.status === 'matched') return Date.now();
+    if (!device?.recording()?.policy.allowed || !this.hasDownloadCapacity()) return Date.now() + 1000;
+    const selection = this.catalogSelection(event, fallbackAt);
+    if (selection?.status === 'found' && (selection.clips.length || (selection.observed && selection.refreshAt === undefined))) return Date.now();
     return Math.max(Date.now(), (this.state.catalogStartedAt[event.moduleId] ?? 0) + this.options.config.catalogRefreshMs);
   }
 
@@ -735,8 +794,8 @@ export class NativeRecordingRuntime {
     if (this.failed) return { status: 'deferred' };
     if (!allowed()) return { status: 'skipped' };
     const context = { accountId: device.binding.accountId, networkId: device.binding.networkId, syncModuleId: device.nativeStorage!.syncModuleId };
-    let match = this.matching(event, request.fallbackAt);
-    if (match?.status !== 'matched') {
+    let selection = this.catalogSelection(event, request.fallbackAt);
+    if (selection?.status !== 'found' || (!selection.clips.length && (!selection.observed || selection.refreshAt !== undefined))) {
       const priorCatalogStart = this.state.catalogStartedAt[event.moduleId];
       const startedAt = Date.now();
       try { await this.commit(next => { next.catalogStartedAt[event.moduleId] = startedAt; }); }
@@ -766,18 +825,22 @@ export class NativeRecordingRuntime {
         return this.handleAcquisitionFailure(event.moduleId, request.attempt, result);
       }
       this.report('catalog-ready', this.observationContext(event, request.attempt));
-      this.catalogs.set(event.moduleId, { catalog: result.value, startedAt });
-      match = this.matching(event, request.fallbackAt);
+      this.catalogs.set(event.moduleId, { catalog: result.value, startedAt, rejected: new Set() });
+      selection = this.catalogSelection(event, request.fallbackAt);
     }
     if (!allowed()) return { status: 'skipped' };
-    if (!match) return { status: 'missing' };
-    if (match.status === 'missing') {
+    if (!selection) return { status: 'missing' };
+    if (selection.status === 'missing') {
       const { flow, attempt } = this.observationContext(event, request.attempt);
-      this.report('catalog-no-eligible-clip', { flow, attempt, clipEligibility: match.eligibility });
+      this.report('catalog-no-eligible-clip', { flow, attempt, clipEligibility: selection.eligibility });
       return { status: 'missing' };
     }
-    if (match.status !== 'matched') { this.report(`clip-${match.status}`, this.observationContext(event, request.attempt)); return { status: 'skipped' }; }
-    if (match.captureTimeMs < (this.enabledSince.get(event.cameraId) ?? Infinity)) return { status: 'skipped' };
+    if (selection.status !== 'found') { this.report(`clip-${selection.status}`, this.observationContext(event, request.attempt)); return { status: 'skipped' }; }
+    const [match, nextClip] = selection.clips;
+    const afterClip: NativeRecordingAcquisitionResult = nextClip ? { status: 'continue', eligibleAt: Date.now() }
+      : selection.refreshAt !== undefined ? { status: 'continue', eligibleAt: selection.refreshAt }
+      : selection.observed ? { status: 'retrieved' } : { status: 'missing' };
+    if (!match) return selection.observed && selection.refreshAt === undefined ? { status: 'retrieved' } : { status: 'missing' };
     if (!this.hasDownloadCapacity()) return { status: 'deferred' };
     const logContext = this.observationContext(event, request.attempt);
     let download: ReturnType<NativeStorageOwner['downloadClip']>;
@@ -789,6 +852,8 @@ export class NativeRecordingRuntime {
       // can finish the local job without a new module operation or receipt.
       if (!(error instanceof BlinkOperationNotStartedError) || error.reason !== 'invalid-native-route') throw error;
       this.report('download-invalid-media', logContext);
+      this.catalogs.get(event.moduleId)?.rejected.add(match.identity);
+      if (nextClip) return { status: 'continue', eligibleAt: Date.now() };
       return { status: 'skipped' };
     }
     this.report('download-started', logContext);
@@ -797,7 +862,12 @@ export class NativeRecordingRuntime {
     if (result.status === 'unresolved') return unresolved(result.notDispatched);
     if (result.status !== 'ready') {
       this.report(`download-${result.busy ? 'command-busy' : result.reason}`, this.observationContext(event, request.attempt));
-      return this.handleAcquisitionFailure(event.moduleId, request.attempt, result);
+      const outcome = await this.handleAcquisitionFailure(event.moduleId, request.attempt, result);
+      if (outcome.status === 'skipped' && nextClip) {
+        this.catalogs.get(event.moduleId)?.rejected.add(match.identity);
+        return { status: 'continue', eligibleAt: Date.now() };
+      }
+      return outcome;
     }
     const asset: DownloadedAsset = { logFlow: this.observationContext(event).flow, ...result.value, identity: match.identity, capturedAt: match.clip.capturedAt!, moduleId: event.moduleId,
       cameraId: event.cameraId, jobId: request.operationId, policyEpoch, cameraGeneration: request.cameraGeneration };
@@ -807,19 +877,43 @@ export class NativeRecordingRuntime {
     this.cacheBytes += asset.bytes;
     this.report('downloaded', this.observationContext(event, request.attempt));
     if (!allowed()) await this.removeOwnedAsset(asset);
-    else this.pumpDelivery();
-    return { status: 'retrieved' };
+    else {
+      const key = observationKey(event);
+      const cached = this.catalogs.get(event.moduleId);
+      if (cached && match.captureTimeMs < event.occurredAt && event.occurredAt - match.captureTimeMs <= this.options.config.matchToleranceMs
+        && !this.earlierClipCatalogs.has(key)) this.earlierClipCatalogs.set(key, cached.startedAt);
+      this.pumpDelivery();
+    }
+    return afterClip;
   }
 
   private indexClip(state: NativeRecordingRuntimeState, asset: DownloadedAsset): void {
-    state.consumed = [...new Set([...state.consumed, asset.identity])].slice(-2048);
+    const retained = this.retainedConsumedClips(state.consumed);
+    if (!retained.includes(asset.identity)) {
+      if (retained.length >= MAX_CONSUMED_CLIPS) throw new Error('Native clip identity budget exceeded');
+      state.consumed = [...retained, asset.identity];
+    }
     state.downloads.push(asset);
+  }
+
+  private retainedConsumedClips(identities: string[]): string[] {
+    if (identities.length < MAX_CONSUMED_CLIPS) return identities;
+    const cutoff = Date.now() - this.options.config.maxJobAgeMs;
+    return identities.filter(identity => {
+      try {
+        const values: unknown = JSON.parse(identity);
+        return !(Array.isArray(values) && values.length === 6 && Number.isSafeInteger(values[5]) && values[5] < cutoff);
+      } catch {
+        return true;
+      }
+    });
   }
 
   private hasDownloadCapacity(): boolean {
     // The state file budget bounds legacy records during recovery. Apply the
     // count limit only to new downloads so existing owned files can be retired.
     return this.state.downloads.length < MAX_PERSISTED_DOWNLOADS
+      && this.retainedConsumedClips(this.state.consumed).length < MAX_CONSUMED_CLIPS
       && this.cacheBytes + NATIVE_RECORDING_MEDIA_LIMITS.sourceBytes <= this.options.config.maxCachedBytes
       && ![...this.owners.values()].some(owner => owner.settlingResult);
   }
@@ -850,30 +944,72 @@ export class NativeRecordingRuntime {
   }
 
   private pumpDelivery(): void {
-    if (this.delivering || this.stopped || this.failed) return;
+    if (this.stopped || this.failed) return;
+    if (this.delivering) { this.deliveryWakePending = true; return; }
+    this.deliveryWakePending = false;
+    if (this.deliveryTimer) globalThis.clearTimeout(this.deliveryTimer);
+    this.deliveryTimer = undefined;
     this.delivering = true;
     const delivery = (async () => {
-      for (const asset of [...this.state.downloads]) {
+      const served = new Set<string>();
+      const assets = [...this.state.downloads].sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt));
+      for (const asset of assets) {
         const device = [...this.devices.values()].find(item => item.binding.cameraId === asset.cameraId && item.nativeStorage?.moduleId === asset.moduleId);
         const recording = device?.recording();
         const current = () => this.active && !this.stopped && this.currentScope() && !!recording?.policy.allowed
           && recording.policy.epoch === asset.policyEpoch
           && this.core.cameraGeneration(asset.moduleId, asset.cameraId) === asset.cameraGeneration;
-        if (!recording || !current()) { await this.removeOwnedAsset(asset); continue; }
-        if (!recording.available) continue;
+        const offer = this.clipOffers.get(asset.jobId) ?? { attempts: 0, active: false, retryAt: 0 };
+        const fresh = () => Date.now() < Date.parse(asset.capturedAt) + this.options.config.maxJobAgeMs;
         const context = { camera: device?.binding.nativeName, flow: asset.logFlow };
+        const canRetry = () => current() && fresh() && offer.attempts <= Math.min(1, this.options.config.maxRetries);
+        const queueRetry = () => {
+          offer.disposition = undefined;
+          offer.active = false;
+          offer.retryAt = Date.now() + this.options.config.retryIntervalMs;
+          this.report('delivery-retry-queued', context);
+        };
+        if (offer.disposition) {
+          if (offer.disposition === 'not-requested' && canRetry()) {
+            queueRetry();
+          } else {
+            await this.removeOwnedAsset(asset, offer.disposition === 'not-requested' ? 'not-sent' : offer.disposition);
+            continue;
+          }
+        }
+        if (!recording || !current()) { await this.removeOwnedAsset(asset, offer.active ? 'uncertain' : 'not-sent'); continue; }
+        if (!fresh() && !offer.active) { this.report('delivery-expired', context); await this.removeOwnedAsset(asset, 'not-sent'); continue; }
+        if (served.has(asset.cameraId)) continue;
+        served.add(asset.cameraId);
+        if (offer.active || !recording.available || offer.retryAt > Date.now()) continue;
+        this.clipOffers.set(asset.jobId, offer);
+        offer.attempts++;
+        offer.active = true;
         this.report('preparation-started', context);
         const result = await recording.offerDownloaded({ filePath: asset.reference, expectedBytes: asset.bytes, expectedSha256: asset.sha256 },
-          { logFlow: asset.logFlow, jobId: asset.jobId, clipIdentity: asset.identity, capturedAt: asset.capturedAt, policyEpoch: asset.policyEpoch }, current);
+          { logFlow: asset.logFlow, jobId: asset.jobId, clipIdentity: asset.identity, capturedAt: asset.capturedAt, policyEpoch: asset.policyEpoch },
+          current, fresh);
         if (result.status === 'ready' || result.status === 'uncertain') this.report('prepared',
           { ...context, ...(result.recovery ? { recovery: result.recovery } : {}) });
         this.report(result.status === 'ready' ? 'offered' : `delivery-${result.status}-${result.reason}`,
           result.status === 'not-offered' && result.diagnostic ? { ...context, preparation: result.diagnostic } : context);
-        await this.removeOwnedAsset(asset);
+        if (result.status === 'ready') continue;
+        if (result.status === 'not-offered' && result.reason === 'busy' && current()) {
+          offer.active = false;
+          offer.attempts--;
+          continue;
+        }
+        if (result.status === 'not-offered' && result.reason === 'preparation-failed'
+          && result.diagnostic?.deadlineExceeded && canRetry()) {
+          queueRetry();
+          continue;
+        }
+        await this.removeOwnedAsset(asset, result.status === 'uncertain' || result.reason === 'duplicate' ? 'uncertain' : 'not-sent');
       }
     })().catch(() => { this.failed = true; this.report('local-delivery-faulted'); }).finally(() => {
       this.delivering = false;
       if (this.delivery === delivery) this.delivery = undefined;
+      if (this.deliveryWakePending) { this.pumpDelivery(); return; }
       if (this.state.downloads.length && !this.stopped && !this.failed) this.deliveryTimer = globalThis.setTimeout(() => {
         this.deliveryTimer = undefined; this.pumpDelivery();
       }, 1000);
@@ -881,13 +1017,24 @@ export class NativeRecordingRuntime {
     this.delivery = delivery;
   }
 
-  private async removeOwnedAsset(asset: DownloadedAsset): Promise<void> {
+  private async removeOwnedAsset(asset: DownloadedAsset, fallbackStatus?: ClipDeliveryStatus): Promise<void> {
     await this.removeCacheFile(asset);
     let removed = false;
     await this.commit(next => {
       removed = next.downloads.some(entry => entry.reference === asset.reference);
       next.downloads = next.downloads.filter(entry => entry.reference !== asset.reference);
+      if (removed) {
+        // A policy cleanup and the delivery pump can retire the same file.
+        // Use the verified outcome even when policy cleanup wins the write.
+        const offer = this.clipOffers.get(asset.jobId);
+        const disposition = offer?.disposition;
+        const status = disposition === 'not-requested' ? 'not-sent'
+          : disposition ?? fallbackStatus ?? (offer?.active ? 'uncertain' : 'not-sent');
+        const receipt = { identitySha256: createHash('sha256').update(asset.identity).digest('hex'), status, recordedAt: Date.now() };
+        next.deliveryReceipts = [...(next.deliveryReceipts ?? []), receipt].slice(-MAX_DELIVERY_RECEIPTS);
+      }
     });
+    this.clipOffers.delete(asset.jobId);
     if (removed) this.cacheBytes = Math.max(0, this.cacheBytes - asset.bytes);
   }
 

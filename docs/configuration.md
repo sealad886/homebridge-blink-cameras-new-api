@@ -246,8 +246,16 @@ Verify each camera's recording and alert settings individually.
 
 ### Clip matching and scheduling
 
-Each motion observation creates an independently scheduled FIFO job. Matching uses
-the actual catalog's network, native device name and offset-bearing `created_at`
+In the development source, each authenticated native motion alert schedules a
+check for that camera. The ordinary check picks up eligible, completed clips up
+to the job age limit that were captured during the current recording permission
+period. It downloads the oldest eligible clip first and can queue downloaded
+clips during an active HomeKit transfer. The shared Blink command queue admits
+one provider operation at a time. HomeKit feeds are sequential per camera and
+can overlap across cameras. The published alpha `2.0.1-alpha.3` waits for each
+camera’s active transfer to finish before acquiring its next clip.
+
+Matching uses the actual catalog's network, native device name, and offset-bearing `created_at`
 timestamp. A catalog name must exactly equal the camera's authoritative name or
 its case-sensitive ASCII-alphanumeric compacted form, as observed in USB catalogs.
 Overlapping raw/compacted names across any discovered cameras in the same
@@ -315,8 +323,8 @@ opportunistic early attempt requires an exact provider-timestamp match. If none
 exists, the job waits until its ordinary initial-delay time before using the
 configured matching tolerance and availability retries. That fallback requires a
 catalog prepared at or after the ordinary eligibility time, subject to module
-cooldown. This avoids selecting a nearby older clip early without assuming that
-Blink's notification and clip timestamps always describe the same instant.
+cooldown. The configured tolerance governs retries for the triggering clip.
+An ordinary check can also recover older eligible clips beyond that tolerance.
 
 ### Recoverable media and temporary storage
 
@@ -328,12 +336,14 @@ them. A silent AAC track may replace irreparable audio when Home has recording
 audio enabled. This is reported as degraded delivery, not original sound. When
 Home audio is off, recovery does not decode or add an audio track.
 
-The local cache is a private transient working copy for processing and delivery,
-not a recording archive or backup. Original Blink clips remain on Blink storage.
-The plugin removes its temporary source when preparation finishes or finally
-fails; a successful offer then owns validated output in RAM until Home completion,
-closure, cancellation or offer expiry. An uncertain Home acknowledgement never
-starts a duplicate offer. No persistent failed-recording queue is created.
+The local cache holds source clips during preparation and until delivery reaches
+a terminal result. Original clips remain on Blink storage. The development
+source can retry a still-fresh clip once after a preparation timeout or an
+offer that expires without a hub request. This requires `maxRetries` greater
+than zero. The plugin records acknowledged, unsent, and uncertain transfers
+separately. An uncertain transfer ends automatic delivery for that clip. A
+runtime restart starts a new recording permission period and retires the old
+period's temporary clips.
 
 Source integrity/privacy violations, exhausted hard resources, media with no
 usable video pictures and Home's refusal to retain a recording cannot be repaired
@@ -347,11 +357,11 @@ in iCloud; verify actual saved playback during setup.
 | --- | --- | --- |
 | `initialDelaySeconds` | `60` | Integer 0–3600; initial motion-to-acquisition delay, also the fallback delay for confirmed Early Notification management |
 | `retryIntervalSeconds` | `5` | Integer 1–300; local missing-clip retry delay |
-| `maxRetries` | `10` | Integer 0–100; retries after the first ordinary attempt |
-| `matchToleranceSeconds` | `15` | Integer 0–300; maximum timestamp distance for an unambiguous match |
+| `maxRetries` | `10` | Integer 0–100. Retries after the first ordinary attempt. Set to zero to disable reoffers after an unrequested timeout. |
+| `matchToleranceSeconds` | `15` | Integer 0–300. Maximum timestamp distance when matching the triggering observation. |
 | `catalogRefreshSeconds` | `60` | Integer 60–3600; minimum spacing between new catalog preparations for a module |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
-| `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay; expires jobs at this age |
+| `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Expires jobs and limits the age of clips eligible for catch-up. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |
 
 The 15-second matching tolerance is a conservative starting bound, not a measured

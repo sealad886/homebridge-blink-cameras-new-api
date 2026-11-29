@@ -61,6 +61,35 @@ describe('finite native recording delegate', () => {
     expect(await f.delegate.offerDownloaded(source, f.metadata('clip-3'))).toEqual({ status: 'not-offered', reason: 'busy' });
   });
 
+  it('checks freshness before preparing and publishing a new offer', async () => {
+    const pending = deferred<PreparedNativeRecording>();
+    const prepare = jest.fn().mockReturnValue(pending.promise);
+    const f = setup({ prepare }); f.enable();
+    let fresh = false;
+    const canOffer = () => fresh;
+    const rejected = { status: 'not-offered', reason: 'policy-changed' };
+    expect(await f.delegate.offerDownloaded(source, f.metadata(), undefined, canOffer)).toEqual(rejected);
+    expect(prepare).not.toHaveBeenCalled();
+    fresh = true;
+    const offer = f.delegate.offerDownloaded(source, f.metadata(), undefined, canOffer);
+    fresh = false;
+    const value = bundle();
+    pending.resolve(value);
+    expect(await offer).toEqual(rejected);
+    expect(value.disposed).toBe(true);
+    expect(f.readyMotion).not.toHaveBeenCalled();
+  });
+
+  it('keeps a published offer requestable past its freshness limit', async () => {
+    const f = setup(); f.enable();
+    let fresh = true;
+    expect(await f.delegate.offerDownloaded(source, f.metadata(), undefined, () => fresh)).toEqual({ status: 'ready' });
+    fresh = false;
+    const stream = f.delegate.handleRecordingStreamRequest(1);
+    expect((await stream.next()).value?.data.toString()).toBe('initialization');
+    await stream.return(undefined);
+  });
+
   it.each(['preparing', 'ready', 'streaming'] as const)('rejects an invalid or throwing delivery authority while %s', async phase => {
     for (const throws of [false, true]) {
       const pending = deferred<PreparedNativeRecording>();
@@ -261,12 +290,13 @@ describe('finite native recording delegate', () => {
     await jest.advanceTimersByTimeAsync(1000);
     expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'not-requested' }));
     expect(f.prepared[0].disposed).toBe(true);
-    await f.delegate.offerDownloaded(source, f.metadata('clip-2'));
+    expect(await f.delegate.offerDownloaded(source, f.metadata())).toMatchObject({ status: 'ready' });
     const stream = f.delegate.handleRecordingStreamRequest(1); await stream.next(); await stream.next();
     const final = stream.next(); await jest.advanceTimersByTimeAsync(1000); await final; await stream.next();
     await jest.advanceTimersByTimeAsync(1000);
     expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'uncertain' }));
     expect(f.prepared[1].disposed).toBe(true);
+    expect(await f.delegate.offerDownloaded(source, f.metadata())).toMatchObject({ status: 'not-offered', reason: 'duplicate' });
   });
 
   it('retains only typed preparation diagnostics while never offering failed media', async () => {
