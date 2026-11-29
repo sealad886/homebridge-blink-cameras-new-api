@@ -51,6 +51,8 @@ export interface NativeRecordingAcquisition {
 export type NativeRecordingTerminalResult =
   | { status: 'missing' }
   | { status: 'skipped' }
+  /** One catalog has more work for this wake. Give other ready cameras a turn. */
+  | { status: 'continue'; eligibleAt: number }
   | {
     status: 'retrieved';
     /** Other event IDs proven to refer to this clip on the same camera/module. */
@@ -381,7 +383,7 @@ export class NativeRecordingCoordinator {
 
   private async finishAttempt(result: NativeRecordingTerminalResult | { status: 'abandoned' }): Promise<void> {
     const job = this.queue[0];
-    if (result.status !== 'missing' && result.status !== 'retrieved' && result.status !== 'skipped' && result.status !== 'abandoned') {
+    if (!['missing', 'retrieved', 'continue', 'skipped', 'abandoned'].includes(result.status)) {
       throw new Error('A verified terminal acquisition result is required');
     }
     this.operation = undefined;
@@ -390,6 +392,11 @@ export class NativeRecordingCoordinator {
     if (job.cancelled) {
       // Cancellation was already reported; only remote ownership remained.
       this.queue.shift();
+    } else if (result.status === 'continue') {
+      this.queue.shift();
+      job.eligibleAt = Math.max(Date.now(), result.eligibleAt);
+      job.attempts--;
+      this.queue.push(job);
     } else if (result.status === 'missing' && job.fallbackAt !== undefined && job.eligibleAt < job.fallbackAt) {
       this.queue.shift();
       job.eligibleAt = job.fallbackAt;

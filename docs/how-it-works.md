@@ -2,7 +2,7 @@
 
 [Documentation home](README.md) · [Illustrated setup](../output/articles/set-up-blink-cameras-in-apple-home/index.md) · [Recording checklist](configuration.md#recording-setup-checklist)
 
-Last reviewed: 23 November 2026 · Source edition: [`2.0.1-alpha.0`](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1-alpha.0) (prerelease).
+Last reviewed 29 November 2026 · Source edition [`2.0.1-alpha.4`](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1-alpha.4) (prerelease).
 
 Homebridge connects your Blink account to Apple Home. This plugin discovers
 devices, publishes HomeKit accessories, and translates controls and media.
@@ -45,7 +45,7 @@ flowchart TB
   subgraph saved[Native recording]
     direction LR
     M[Blink motion push arrives] --> Q[Schedule native clip lookup]
-    Q --> U[Completed USB clip is matched and downloaded]
+    Q --> U[Eligible USB clips are found and downloaded]
     U --> P[External FFmpeg prepares clip]
     P --> O[Clip offered to Home hub]
     O --> C[Verify saved playback in Home]
@@ -64,11 +64,10 @@ clip plays in Blink's Local Storage list before testing Home delivery.
 
 ## Understand the delay
 
-Each motion observation schedules a bounded job for its camera. The normal first
-lookup starts after 60 seconds. If the matching native clip is not available,
-local retries and a per-module catalog cooldown can add delay. Matching requires
-authoritative camera identity and timestamps; the closest recording is not
-necessarily the same event.
+Each authenticated native motion alert schedules a bounded check for its camera.
+The normal first lookup starts after 60 seconds. If the triggering clip is still
+being saved, local retries and a per-module catalog cooldown can add delay. The
+ordinary check also picks up older eligible clips from the same camera.
 
 Early Notification can affect when motion arrives relative to clip completion.
 Its **Force on**, **Force off**, and **Leave unchanged** settings manage Blink's
@@ -80,6 +79,21 @@ After preparation, the plugin offers a finite recording to Home. The hub decides
 whether to request and retain it under your permissions. Its timeline can show
 delivery time rather than the original capture time. This path does not establish
 pre-event recording or arbitrary historical insertion.
+
+## How recording queues handle overlapping motion
+
+This diagram illustrates per-camera catch-up introduced in `2.0.1-alpha.4`.
+
+![Corner queues C3 during its C1 transfer, sends C1, C2, and C3 in sequence, and overlaps with Entry’s E1 transfer.](assets/blink-homekit-clip-queues.png)
+
+*Illustrative timeline for the per-camera catch-up design.*
+
+Each motion alert wakes a check for that camera’s eligible, completed Blink
+clips. Alerts can share a catalog check at its originally scheduled time.
+Corner can queue more clips during an active transfer, then send its oldest
+ready clip when its HomeKit recording slot clears. Entry can transfer its own
+clip concurrently. The visible motion timer runs independently of the recording
+trigger.
 
 ## Check the three permission layers
 

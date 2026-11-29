@@ -137,9 +137,9 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
   }
 
   async offerDownloaded(source: NativeRecordingSource, metadata: NativeRecordingDeliveryMetadata,
-    current?: () => boolean): Promise<NativeRecordingOfferResult> {
+    current?: () => boolean, canOffer?: () => boolean): Promise<NativeRecordingOfferResult> {
     if (!this.policy.allowed) return { status: 'not-offered', reason: 'disabled' };
-    if (!this.isCurrent(current)) return { status: 'not-offered', reason: 'policy-changed' };
+    if (!this.isCurrent(current) || !this.isCurrent(canOffer)) return { status: 'not-offered', reason: 'policy-changed' };
     if (!metadata || !metadata.jobId || metadata.jobId.length > 256 || !metadata.clipIdentity || metadata.clipIdentity.length > 1024 ||
         !Number.isFinite(Date.parse(metadata.capturedAt)) || metadata.policyEpoch !== this.epoch) return { status: 'not-offered', reason: 'policy-changed' };
     if (this.offered.has(metadata.clipIdentity)) return { status: 'not-offered', reason: 'duplicate' };
@@ -152,7 +152,7 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
       try {
         prepared = await (this.options.prepare ?? prepareNativeRecording)(source, selected, audioActive, owner.signal, this.options.preparation);
         if (owner.signal.aborted || !this.policy.allowed || epoch !== this.epoch || revision !== this.configurationRevision
-          || prepared.disposed || !this.isCurrent(current)) {
+          || prepared.disposed || !this.isCurrent(current) || !this.isCurrent(canOffer)) {
           prepared.dispose(); return { status: 'not-offered', reason: 'policy-changed' };
         }
         const offered: Offer = { metadata: detached, prepared, epoch, revision, current };
@@ -175,7 +175,9 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
           const timer = globalThis.setTimeout(() => {
             if (this.offerTimer === timer) this.offerTimer = undefined;
             if (this.ready !== offered) return;
-            this.ready = undefined; offered.prepared.dispose(); this.setMotionSafely(false); this.report(offered, 'not-requested');
+            this.ready = undefined;
+            this.offered.delete(offered.metadata.clipIdentity);
+            offered.prepared.dispose(); this.setMotionSafely(false); this.report(offered, 'not-requested');
           }, this.offerTimeout);
           this.offerTimer = timer;
         }

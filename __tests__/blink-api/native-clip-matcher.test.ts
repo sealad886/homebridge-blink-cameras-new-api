@@ -1,4 +1,4 @@
-import { matchNativeClip, nativeClipIdentity, type NativeClipMatchOptions } from '../../src/blink-api/native-clip-matcher';
+import { findNativeClips, matchNativeClip, nativeClipIdentity, type NativeClipMatchOptions } from '../../src/blink-api/native-clip-matcher';
 import type { NativeMotionDevice } from '../../src/blink-api/motion-events';
 import type { NativeStorageClip } from '../../src/blink-api/native-storage';
 
@@ -215,5 +215,41 @@ describe('consumed native clip identity', () => {
     expect(nativeClipIdentity(scope, equivalent)).toBe(nativeClipIdentity(scope, current));
     expect(nativeClipIdentity({ ...scope, syncModuleId: 31 }, current)).not.toBe(nativeClipIdentity(scope, current));
     expect(nativeClipIdentity({ ...scope, accountId: 11 }, current)).not.toBe(nativeClipIdentity(scope, current));
+  });
+});
+
+describe('native clip enumeration', () => {
+  it('skips a conflicting older clip ID while preserving strict matching', () => {
+    const earlier = clip(101, { capturedAt: new Date(at - 1_000).toISOString() });
+    const conflicting = { ...earlier, mediaUrl: '/different-opaque-route' };
+    const newer = clip(102);
+    const bounds = { notBefore: at - 1_000, notAfter: at };
+    const rows = [earlier, newer, conflicting];
+    const ambiguity = { status: 'ambiguous', reason: 'conflicting-clip-identity' };
+
+    expect(findNativeClips({ ...options(rows), ...bounds })).toEqual({
+      status: 'found',
+      clips: [{ clip: newer, manifestId: 91, identity: nativeClipIdentity(scope, newer), captureTimeMs: at }],
+    });
+    expect(findNativeClips({ ...options([earlier, conflicting]), ...bounds })).toEqual({
+      status: 'missing',
+      eligibility: { rows: 2, wrongNetwork: 0, otherName: 0, invalidMetadata: 2, outsideWindow: 0, consumed: 0 },
+    });
+    expect(matchNativeClip(options(rows))).toEqual(ambiguity);
+    expect(matchNativeClip(options(rows, { toleranceMs: 0 }))).toMatchObject({ status: 'matched', clip: newer });
+  });
+
+  it('uses inclusive bounds and returns distinct same-time clips in capture and clip ID order', () => {
+    const earlier = clip(130, { capturedAt: new Date(at - 1_000).toISOString() });
+    const tied = [clip(102), clip(101)];
+    const result = findNativeClips({ ...options([
+      ...tied, earlier, clip(103, { deviceName: 'Corner native name' }),
+      clip(104, { capturedAt: new Date(at - 1_001).toISOString() }),
+      clip(105, { capturedAt: new Date(at + 1).toISOString() }),
+      clip(106), tied[0],
+    ]), notBefore: at - 1_000, notAfter: at, consumedClipIdentities: new Set([nativeClipIdentity(scope, clip(106))!]) });
+    expect(result).toEqual({ status: 'found', clips: [earlier, tied[1], tied[0]].map(item => ({
+      clip: item, manifestId: 91, identity: nativeClipIdentity(scope, item), captureTimeMs: Date.parse(item.capturedAt!),
+    })) });
   });
 });
