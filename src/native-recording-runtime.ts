@@ -145,7 +145,6 @@ export class NativeRecordingRuntime {
   private readonly matchingDevices: readonly NativeMotionDevice[];
   private readonly catalogs = new Map<string, { catalog: NativeStorageCatalog; startedAt: number; rejected: Set<string> }>();
   private readonly epochs = new Map<string, number>();
-  private readonly earlierClipCatalogs = new Map<string, number>();
   private readonly enabledSince = new Map<string, number>();
   private readonly earlyNotificationOffSince = new Map<string, number>();
   private earlyNotificationOriginals?: EarlyNotificationOriginals;
@@ -281,7 +280,6 @@ export class NativeRecordingRuntime {
       onJobFinished: result => {
         const key = observationKey(result.observation);
         this.epochs.delete(key);
-        this.earlierClipCatalogs.delete(key);
         this.report(`job-${result.outcome}`, this.observationContext(result.observation, result.attempts));
       },
     });
@@ -746,19 +744,17 @@ export class NativeRecordingRuntime {
     const clips = all.clips.filter(clip => !cached.rejected.has(clip.identity));
     const pending = clips.filter(clip => !consumed.has(clip.identity));
     if (fallbackAt !== undefined && cached.startedAt < fallbackAt) {
-      // Only a unique exact match can be used in the opportunistic early pass.
+      // Only an exact match at the head of the camera backlog can skip the
+      // ordinary wait for a fresh catalog.
       const exact = matchNativeClip({ ...options, occurredAt: event.occurredAt, toleranceMs: 0 });
-      const eligible = exact.status === 'matched' ? pending.filter(clip => clip.identity === exact.identity) : [];
+      const eligible = exact.status === 'matched' && pending[0]?.identity === exact.identity ? pending.slice(0, 1) : [];
       return { status: 'found' as const, clips: eligible,
         observed: exact.status === 'matched' && clips.some(clip => clip.identity === exact.identity),
         refreshAt: pending.length > eligible.length ? fallbackAt : undefined };
     }
-    const earlierCatalog = this.earlierClipCatalogs.get(observationKey(event));
-    // A nearby older clip can belong to a previous trigger. A wake that picked
-    // one up gets at least one subsequent catalog to catch its own later clip.
-    const observed = (earlierCatalog !== undefined && cached.startedAt > earlierCatalog)
-      || clips.some(clip => clip.captureTimeMs >= event.occurredAt
-        && clip.captureTimeMs - event.occurredAt <= this.options.config.matchToleranceMs);
+    // Older clips are eligible backlog but do not complete this wake's search.
+    const observed = clips.some(clip => clip.captureTimeMs >= event.occurredAt
+      && clip.captureTimeMs - event.occurredAt <= this.options.config.matchToleranceMs);
     return { status: 'found' as const, clips: pending, observed, refreshAt: undefined };
   }
 
@@ -877,13 +873,7 @@ export class NativeRecordingRuntime {
     this.cacheBytes += asset.bytes;
     this.report('downloaded', this.observationContext(event, request.attempt));
     if (!allowed()) await this.removeOwnedAsset(asset);
-    else {
-      const key = observationKey(event);
-      const cached = this.catalogs.get(event.moduleId);
-      if (cached && match.captureTimeMs < event.occurredAt && event.occurredAt - match.captureTimeMs <= this.options.config.matchToleranceMs
-        && !this.earlierClipCatalogs.has(key)) this.earlierClipCatalogs.set(key, cached.startedAt);
-      this.pumpDelivery();
-    }
+    else this.pumpDelivery();
     return afterClip;
   }
 

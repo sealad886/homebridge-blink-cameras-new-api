@@ -274,18 +274,26 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
   });
 
-  it('keeps a later wake pending when a fresh catalog still only contains the previous delivered clip', async () => {
+  it.each([true, false])('keeps a later wake pending through a catalog with only the prior clip (previously sent: %s)', async previouslySent => {
     const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 2 } });
-    await f.push(f.notification('first')); await jest.advanceTimersByTimeAsync(1);
-    await until(() => f.delegate.snapshot().state === 'ready');
-    await acknowledgeClip(f.delegate);
-    await until(async () => (await f.state()).downloads.length === 0 && !(await f.state()).core?.operation);
+    if (previouslySent) {
+      await f.push(f.notification('first')); await jest.advanceTimersByTimeAsync(1);
+      await until(() => f.delegate.snapshot().state === 'ready');
+      await acknowledgeClip(f.delegate);
+      await until(async () => (await f.state()).downloads.length === 0 && !(await f.state()).core?.operation);
+    }
 
     await jest.advanceTimersByTimeAsync(3_000);
     const nextWakeAt = Date.now();
     await f.push(f.notification('second'));
+    if (!previouslySent) {
+      await jest.advanceTimersByTimeAsync(1);
+      await until(() => f.delegate.snapshot().state === 'ready');
+      await acknowledgeClip(f.delegate);
+      await until(async () => (await f.state()).downloads.length === 0 && !(await f.state()).core?.operation);
+    }
     await jest.advanceTimersByTimeAsync(60_000);
-    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    await until(async () => f.events.filter(event => event === 'catalog-ready').length === 2 && !(await f.state()).core?.operation);
     expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['second']);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
 
@@ -295,6 +303,26 @@ describe('native recording runtime composition', () => {
     await until(() => f.delegate.snapshot().state === 'ready');
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
     expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+  });
+
+  it('uses a fresh ordinary catalog when an exact early match follows an older eligible clip', async () => {
+    const f = await setup({ earlyNotification: true });
+    await jest.advanceTimersByTimeAsync(10_000);
+    const occurredAt = Date.now();
+    f.media.unshift({ ...f.media[0], id: 102, created_at: new Date(occurredAt).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await f.push();
+    await jest.advanceTimersByTimeAsync(0);
+    await until(async () => (await f.state()).core?.queue[0]?.eligibleAt === occurredAt + 60_000);
+    expect(f.transport.downloadMedia).not.toHaveBeenCalled();
+    expect(f.readyMotion).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.delegate.snapshot().state === 'ready');
+    await jest.advanceTimersByTimeAsync(1);
+    await until(async () => (await f.state()).consumed.length === 2);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(2);
   });
 
   it('retries a known unsent preparation timeout without downloading the clip again', async () => {
