@@ -2,7 +2,7 @@
 
 [Documentation home](README.md) · [Illustrated setup](../output/articles/set-up-blink-cameras-in-apple-home/index.md) · [Recording checklist](configuration.md#recording-setup-checklist)
 
-Last reviewed: 23 November 2026 · Source edition: [`2.0.1-alpha.0`](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1-alpha.0) (prerelease).
+Last reviewed 29 November 2026 · Source edition [`2.0.1-alpha.4`](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1-alpha.4) (prerelease).
 
 Homebridge connects your Blink account to Apple Home. This plugin discovers
 devices, publishes HomeKit accessories, and translates controls and media.
@@ -82,9 +82,7 @@ pre-event recording or arbitrary historical insertion.
 
 ## How recording queues handle overlapping motion
 
-This diagram illustrates per-camera catch-up in the development source. In the
-published alpha `2.0.1-alpha.3`, acquisition waits for the camera’s active HomeKit
-recording to finish before downloading its next clip.
+This diagram illustrates per-camera catch-up introduced in `2.0.1-alpha.4`.
 
 ![Corner queues C3 during its C1 transfer, sends C1, C2, and C3 in sequence, and overlaps with Entry’s E1 transfer.](assets/blink-homekit-clip-queues.png)
 

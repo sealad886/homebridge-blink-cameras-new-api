@@ -7,6 +7,21 @@ not current installation instructions. The [release guide](docs/RELEASE.md)
 owns current promotion requirements; the [hardening ledger](docs/plans/security-hardening.md)
 owns subsequent acceptance and finding dispositions.
 
+## [2.0.1-alpha.4] - 2026-11-29
+
+### Changed
+
+- Check for eligible saved clips from the same camera on each native motion
+  alert. Download older pending clips first, even during a HomeKit transfer.
+- Send one clip at a time per camera while allowing different cameras to
+  transfer concurrently. Record each clip's transfer outcome and allow one
+  retry after a preparation timeout or an offer the home hub never requested.
+- Show overlapping camera transfers in the recording guide.
+
+Catch-up covers clips captured during the current recording permission period.
+Physical acceptance still requires back-to-back and overlapping saved-clip
+playback in Apple Home.
+
 ## [2.0.1-alpha.3] - 2026-11-26
 
 ### Fixed
