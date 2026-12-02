@@ -7,6 +7,29 @@ not current installation instructions. The [release guide](docs/RELEASE.md)
 owns current promotion requirements; the [hardening ledger](docs/plans/security-hardening.md)
 owns subsequent acceptance and finding dispositions.
 
+## [2.0.1] - 2026-12-02
+
+### Fixed
+
+- Retry confirmed Blink Live View and Local Storage command conflicts with
+  bounded backoff. Resume clip retrieval after a confirmed Live View close
+  when Blink reports that the command is already gone.
+- Recover interrupted clip indexing and cleanup. Preserve delivery outcomes
+  across journal write failures so a camera can deliver its next clip.
+- Improve HomeKit recording preparation for source audio timing and oversized
+  video packets. Report preparation failures without logging clip contents.
+
+### Changed
+
+- Check each motion event for eligible pending clips from its camera. Send them
+  in capture order and allow different cameras to transfer concurrently.
+- Allow one retry after a preparation timeout or an offer the home hub never
+  requested, within the configured retry limits.
+
+Upgrade the existing Blink child bridge using Homebridge package management
+and an external FFmpeg 6.1+ installation with the required codecs. Catch-up
+covers clips captured during the current recording permission period.
+
 ## [2.0.1-alpha.4] - 2026-11-29
 
 ### Changed
