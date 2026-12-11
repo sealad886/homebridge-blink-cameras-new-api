@@ -7,6 +7,23 @@ not current installation instructions. The [release guide](docs/RELEASE.md)
 owns current promotion requirements; the [hardening ledger](docs/plans/security-hardening.md)
 owns subsequent acceptance and finding dispositions.
 
+## [2.0.2-beta.0] - 2026-12-11
+
+### Fixed
+
+- Retry Blink camera discovery automatically after a startup network failure.
+  Report one warning while startup waits for connectivity.
+- Report transient polling failures once per outage. Restore normal status after
+  a successful poll and keep sign-in guidance for authentication failures.
+
+### Changed
+
+- Accept catalog refresh intervals below 60 seconds. Zero removes routine
+  catalog spacing. Sync Module busy responses still use bounded backoff.
+
+Install the exact beta through Homebridge package management. Physical HomeKit
+recovery and the beta observation period are pending.
+
 ## [2.0.1] - 2026-12-02
 
 ### Fixed
