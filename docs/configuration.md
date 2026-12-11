@@ -359,7 +359,7 @@ in iCloud; verify actual saved playback during setup.
 | `retryIntervalSeconds` | `5` | Integer 1–300; local missing-clip retry delay |
 | `maxRetries` | `10` | Integer 0–100. Retries after the first ordinary attempt. Set to zero to disable reoffers after an unrequested timeout. |
 | `matchToleranceSeconds` | `15` | Integer 0–300. How far past the alert an ordinary lookup can find its triggering clip. |
-| `catalogRefreshSeconds` | `60` | Integer 60–3600; minimum spacing between new catalog preparations for a module |
+| `catalogRefreshSeconds` | `60` | Integer 0–3600. Minimum spacing between routine catalog preparations for one Sync Module. Use 0 to remove routine spacing. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Expires jobs and limits the age of clips eligible for catch-up. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |
@@ -375,9 +375,11 @@ window can select a neighboring recording from the same camera; the nearest
 recording is not proof of the same event. Do not use clip duration as an assumed
 timestamp offset. See [missing-recording checks](troubleshooting.md#motion-arrives-but-no-home-recording-appears).
 
-Catalog cooldown is a conservative plugin policy, not a measured vendor rate
-limit. A five-second retry can reuse a completed catalog or wait locally; it
-cannot start another catalog preparation every five seconds. An uncertain
+Missing-clip retries can reuse a completed catalog or wait for routine spacing.
+At zero, the missing-clip retry delay and Sync Module command ownership still
+apply. After a provider refusal or a completed busy command, the cooldown starts
+at the greater of 60 seconds or the configured refresh interval. Repeated busy
+commands increase that delay up to four times the starting value. An uncertain
 provider operation temporarily excludes replacement requests within a fixed local
 lease of at most 120 seconds. Expiry abandons that old work locally and permits
 fresh distinct actions; it does not prove the remote command ended or replay

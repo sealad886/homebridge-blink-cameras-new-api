@@ -17,11 +17,13 @@ import { randomUUID } from 'node:crypto';
 import { redactDiagnosticUrl as redactUrlForLogging } from './redaction';
 import {
   describeNetworkFailure,
+  describeNetworkResponseFailure,
   formatNetworkFailureDiagnostic,
   NetworkFailureDiagnostic,
+  type BlinkNetworkFailureOptions,
 } from './network-diagnostics';
 
-export interface BlinkHttpRequestOptions extends RequestOptions {
+export interface BlinkHttpRequestOptions extends RequestOptions, BlinkNetworkFailureOptions {
   /** A single wire attempt: no authentication, rate-limit, refusal or server-error replay. */
   retry?: false;
   maxResponseBytes?: number;
@@ -96,6 +98,10 @@ export class BlinkHttpError extends Error {
     lines.push(`${'─'.repeat(60)}\n`);
     return lines.join('\n');
   }
+}
+
+export function isBlinkNetworkFailure(error: unknown): error is BlinkHttpError & { failure: 'network' } {
+  return error instanceof BlinkHttpError && error.failure === 'network';
 }
 
 /** A typed refusal of a new POST is different from an accepted command's failed GET. */
@@ -197,7 +203,7 @@ export class BlinkHttp {
       }
       let url = this.buildUrl(path);
       if (runPreflight) {
-        await withinRequestBudget(this.auth.ensureValidToken(), options);
+        await withinRequestBudget(this.auth.ensureValidToken(options), options);
         checkRequestBudget(options);
       }
 
@@ -248,7 +254,11 @@ export class BlinkHttp {
         const diagnostic = describeNetworkFailure(cause, url, startTime);
         const error = new BlinkHttpError('Blink API network request failed or timed out.', 0, '', safeUrl, method,
           undefined, undefined, 'network', diagnostic);
-        this.log.error(error.toLogString());
+        if (options.deferNetworkFailure) {
+          this.logDebug(error.toLogString());
+        } else {
+          this.log.error(error.toLogString());
+        }
         throw error;
       }
       const elapsed = Date.now() - startTime;
@@ -259,7 +269,7 @@ export class BlinkHttp {
       if (options.retry !== false && (response.status === 401 || response.status === 403) && attempt < 1) {
         this.logDebug(`[${requestId}] Authentication rejected (${response.status}), refreshing and retrying...`);
         await response.body?.cancel().catch(() => undefined);
-        await withinRequestBudget(this.auth.refreshTokens(), options);
+        await withinRequestBudget(this.auth.refreshTokens('requested', options), options);
         return this.request<T>(method, path, body, attempt + 1, false, expectedErrorStatuses, options, retried406);
       }
 
@@ -317,8 +327,15 @@ export class BlinkHttp {
       try {
         responseData = (await readBoundedJson(response, { ...bodyOptions, kind: options.responseKind ??
           (/(?:\/homescreen|\/users\/(?:info|tier_info)|\/media(?:\?|$)|\/unwatched_media(?:\?|$))/.test(path) ? 'rest' : 'command') })) as T;
-      } catch {
+      } catch (cause) {
         checkRequestBudget(options);
+        const diagnostic = options.deferNetworkFailure ? describeNetworkResponseFailure(cause, url, startTime) : undefined;
+        if (diagnostic) {
+          const error = new BlinkHttpError('Blink API response connection failed or timed out.', 0, '', safeUrl, method,
+            undefined, undefined, 'network', diagnostic);
+          this.logDebug(error.toLogString());
+          throw error;
+        }
         const error = new BlinkHttpError('Blink API returned an unreadable JSON response.', response.status, '', safeUrl, method,
           undefined, undefined, 'response');
         this.log.error(error.toLogString());

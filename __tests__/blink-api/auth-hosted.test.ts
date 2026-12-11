@@ -1666,9 +1666,34 @@ describe('BlinkAuth hosted OAuth', () => {
       fetchMock.mockRejectedValue(new Error('transport secret'));
       const result = auth.ensureValidToken().catch(error => error);
       await jest.runAllTimersAsync();
-      expect(await result).toMatchObject({ category: 'temporary' });
+      expect(await result).toMatchObject({ category: 'temporary', transportFailure: true });
       expect(storage.save).not.toHaveBeenCalled();
     } finally { jest.useRealTimers(); }
+  });
+
+  it('retains the OAuth transport classification when a refresh response stream breaks', async () => {
+    const storage = createStorage({ accessToken: ACCESS_TOKEN, refreshToken: REFRESH_TOKEN,
+      oauthClientId: 'android', tokenExpiry: new Date(Date.now() - 1).toISOString() });
+    const { logger, entries } = createLogger();
+    const auth = new BlinkAuth(makeConfig(storage, logger, { debugAuth: false }));
+    const stream = new ReadableStream({
+      start(controller) { controller.error(new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } })); },
+    });
+    fetchMock.mockResolvedValueOnce(new Response(stream));
+    await expect(auth.ensureValidToken({ deferNetworkFailure: true }))
+      .rejects.toMatchObject({ category: 'temporary', transportFailure: true });
+    expect(storage.save).not.toHaveBeenCalled();
+    expect(entries).toEqual([]);
+  });
+
+  it.each([false, true])('classifies tokenless legacy sign-in transport failures with scoped logging (%s)', async deferNetworkFailure => {
+    const { logger, entries } = createLogger();
+    const auth = new BlinkAuth(makeConfig(createStorage(null), logger, {
+      email: 'legacy@example.com', password: 'legacy-password', debugAuth: false,
+    }));
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(auth.ensureValidToken({ deferNetworkFailure })).rejects.toMatchObject({ details: { status: 0 } });
+    expect(entries.some(message => message.includes('Network error during'))).toBe(!deferNetworkFailure);
   });
 
   it('single-flights concurrent legacy login without overwriting the PKCE session', async () => {

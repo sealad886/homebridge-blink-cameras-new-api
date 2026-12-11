@@ -1,4 +1,10 @@
 import { URL } from 'node:url';
+import { OperationTimeoutError } from '../operation-budget';
+
+export interface BlinkNetworkFailureOptions {
+  /** Let the caller handle and report a failed network request. */
+  deferNetworkFailure?: boolean;
+}
 
 export type NetworkFailureType =
   | 'dns'
@@ -102,6 +108,17 @@ export function describeNetworkFailure(
   }
 
   return buildDiagnostic(nameType ?? 'network', undefined, requestUrl, startedAtMs, nowMs);
+}
+
+/** Identify transport interruptions while reading a response body. */
+export function describeNetworkResponseFailure(
+  error: unknown, requestUrl: string | URL, startedAtMs: number,
+): NetworkFailureDiagnostic | undefined {
+  const diagnostic = error instanceof OperationTimeoutError
+    ? buildDiagnostic('timeout', undefined, requestUrl, startedAtMs, Date.now())
+    : describeNetworkFailure(error, requestUrl, startedAtMs);
+  if (diagnostic.type === 'socket' || diagnostic.type === 'connection' || diagnostic.type === 'timeout') return diagnostic;
+  return undefined;
 }
 
 function buildDiagnostic(

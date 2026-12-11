@@ -17,10 +17,11 @@ import type { NativeStorageScope, NativeStorageState, NativeStorageTransport, Na
  * Source: API Dossier - /base-apk/docs/api_dossier.md
  */
 
-import { BlinkAuth } from './auth';
+import { BlinkAuth, isBlinkAuthNetworkFailure } from './auth';
 import { RequestOptions, OperationTimeoutError, checkRequestBudget, withinRequestBudget, budgetedDelay,
   REMOTE_OPERATION_LEASE_MS, isRemoteOperationLeaseActive } from '../operation-budget';
-import { BlinkHttp, BlinkHttpError, isBlinkPostRefusal, type BlinkHttpRequestOptions } from './http';
+import { BlinkHttp, BlinkHttpError, isBlinkNetworkFailure, isBlinkPostRefusal, type BlinkHttpRequestOptions } from './http';
+import type { BlinkNetworkFailureOptions } from './network-diagnostics';
 import {
   BLINK_PRODUCTION_BOOTSTRAP_TIERS,
   getRestBaseUrl,
@@ -51,6 +52,10 @@ import {
   BlinkUnwatchedMediaResponse,
   BlinkVerifyPinResponse,
 } from '../types';
+
+export function isBlinkTransportFailure(error: unknown): boolean {
+  return isBlinkNetworkFailure(error) || isBlinkAuthNetworkFailure(error);
+}
 
 export class BlinkRestVerificationRequiredError extends Error {
   constructor(
@@ -1100,7 +1105,7 @@ export class BlinkApi {
    * @param twoFaCode - Optional 2FA code (if provided, will be used to complete pending 2FA)
    * @throws Blink2FARequiredError if 2FA is required but no code provided
    */
-  async login(twoFaCode?: string): Promise<void> {
+  async login(twoFaCode?: string, options?: BlinkNetworkFailureOptions): Promise<void> {
     this.logDebug('login → syncing persisted tier to config');
     await this.syncPersistedTierToConfig();
 
@@ -1109,16 +1114,16 @@ export class BlinkApi {
 
     if (effectiveTwoFaCode && this.auth.is2FAPending()) {
       this.logDebug('login → 2FA pending, completing with provided code');
-      await this.auth.complete2FA(effectiveTwoFaCode);
+      await this.auth.complete2FA(effectiveTwoFaCode, options);
     } else {
       if (this.config.authLocked && (twoFaCode ?? this.config.twoFactorCode)) {
         this.logDebug('login → authLocked=true, ignoring stored 2FA/verification codes');
       }
       this.logDebug('login → ensuring valid token');
-      await this.auth.ensureValidToken();
+      await this.auth.ensureValidToken(options);
     }
     this.logDebug('login → authenticated; account/client metadata loaded');
-    await this.syncAccountInfoAndVerify();
+    await this.syncAccountInfoAndVerify(options);
   }
 
   /**
@@ -1153,13 +1158,14 @@ export class BlinkApi {
   /**
    * Fetch account info and handle any first-time verification requirements.
    */
-  private async syncAccountInfoAndVerify(options: {
+  private async syncAccountInfoAndVerify(options: BlinkNetworkFailureOptions & {
     useProductionBootstrap?: boolean;
     strictAccountInfo?: boolean;
     persistMetadata?: boolean;
   } = {}): Promise<void> {
     this.logDebug('syncAccountInfoAndVerify → syncing tier info');
-    const tierReceipt = await this.syncTierInfo(options.useProductionBootstrap ?? false);
+    const networkOptions = options.deferNetworkFailure ? { deferNetworkFailure: true } : undefined;
+    const tierReceipt = await this.syncTierInfo(options.useProductionBootstrap ?? false, networkOptions);
     tierReceipt?.current();
     const tierInfo = tierReceipt?.value;
     let discoveredTier = tierInfo?.tier ? normalizeBlinkTier(tierInfo.tier) : null;
@@ -1171,12 +1177,13 @@ export class BlinkApi {
     let accountInfo: BlinkAccountInfo | null = null;
     let accountReceipt: AuthMetadataReceipt<BlinkAccountInfo> | undefined;
     try {
-      accountReceipt = await this.readAccountInfo();
+      accountReceipt = await this.readAccountInfo(networkOptions);
       accountReceipt.current();
       accountInfo = accountReceipt.value;
       this.logDebug('syncAccountInfoAndVerify → account info received');
     } catch (error) {
-      if (options.strictAccountInfo || error instanceof AuthMetadataChangedError) {
+      if (options.strictAccountInfo || error instanceof AuthMetadataChangedError
+        || (networkOptions && isBlinkTransportFailure(error))) {
         throw error;
       }
       this.logDebug('syncAccountInfoAndVerify → account info fetch failed');
@@ -1316,7 +1323,10 @@ export class BlinkApi {
     }
   }
 
-  private async syncTierInfo(useProductionBootstrap: boolean): Promise<AuthMetadataReceipt<BlinkTierInfo> | null> {
+  private async syncTierInfo(
+    useProductionBootstrap: boolean,
+    networkOptions?: BlinkNetworkFailureOptions,
+  ): Promise<AuthMetadataReceipt<BlinkTierInfo> | null> {
     const log = this.config.logger;
     const configuredTier = normalizeBlinkTier(this.config.tier) ?? 'prod';
     const usesOrdinaryProductionTier = BLINK_PRODUCTION_BOOTSTRAP_TIERS.some(
@@ -1333,7 +1343,9 @@ export class BlinkApi {
         this.applyTier(bootstrapTier);
       }
       try {
-        const receipt = await this.readAuthMetadata<BlinkTierInfo>('v1/users/tier_info', useProductionBootstrap ? bootstrapTier : undefined);
+        const receipt = await this.readAuthMetadata<BlinkTierInfo>(
+          'v1/users/tier_info', useProductionBootstrap ? bootstrapTier : undefined, networkOptions,
+        );
         receipt.current();
         const tierInfo = receipt.value;
         if (tierInfo?.account_id !== undefined) requireRemoteId(tierInfo.account_id);
@@ -1352,7 +1364,7 @@ export class BlinkApi {
         });
         return receipt;
       } catch (error) {
-        if (error instanceof AuthMetadataChangedError) throw error;
+        if (error instanceof AuthMetadataChangedError || (networkOptions?.deferNetworkFailure && isBlinkTransportFailure(error))) throw error;
         const hasAnotherProductionRegion = useProductionBootstrap
           && index < bootstrapTiers.length - 1;
         if (
@@ -1381,14 +1393,18 @@ export class BlinkApi {
     return receipt.value;
   }
 
-  private async readAuthMetadata<T>(resource: string, tierOverride?: string): Promise<AuthMetadataReceipt<T>> {
-    await this.auth.ensureValidToken();
+  private async readAuthMetadata<T>(
+    resource: string,
+    tierOverride?: string,
+    networkOptions?: BlinkNetworkFailureOptions,
+  ): Promise<AuthMetadataReceipt<T>> {
+    await this.auth.ensureValidToken(networkOptions);
     let revision = this.auth.getTokenRevision(), token = this.auth.getAccessToken();
     const current = () => {
       if (revision !== this.auth.getTokenRevision() || token !== this.auth.getAccessToken()) throw new AuthMetadataChangedError();
     };
     try {
-      const value = await this.http.get<T>(resource, { ...(tierOverride !== undefined ? { tierOverride } : {}), beforeDispatch: () => {
+      const value = await this.http.get<T>(resource, { ...networkOptions, ...(tierOverride !== undefined ? { tierOverride } : {}), beforeDispatch: () => {
         revision = this.auth.getTokenRevision(); token = this.auth.getAccessToken();
       } });
       return { value, current };
@@ -1397,8 +1413,8 @@ export class BlinkApi {
     }
   }
 
-  private async readAccountInfo(): Promise<AuthMetadataReceipt<BlinkAccountInfo>> {
-    const receipt = await this.readAuthMetadata<BlinkAccountInfo>('v2/users/info');
+  private async readAccountInfo(networkOptions?: BlinkNetworkFailureOptions): Promise<AuthMetadataReceipt<BlinkAccountInfo>> {
+    const receipt = await this.readAuthMetadata<BlinkAccountInfo>('v2/users/info', undefined, networkOptions);
     receipt.current();
     const info = receipt.value;
     if (!info || typeof info !== 'object') throw new Error('Blink returned invalid account metadata.');
@@ -1474,11 +1490,11 @@ export class BlinkApi {
    * Source: API Dossier Section 3.9 - GET v4/accounts/{account_id}/homescreen
    * Evidence: smali_classes10/com/immediasemi/blink/utils/sync/HomeScreenApi.smali
    */
-  async getHomescreen(options?: RequestOptions & { retryTransient?: boolean }): Promise<BlinkHomescreen> {
+  async getHomescreen(options?: RequestOptions & BlinkNetworkFailureOptions & { retryTransient?: boolean }): Promise<BlinkHomescreen> {
     checkRequestBudget(options);
-    await withinRequestBudget(this.auth.ensureValidToken(), options);
+    await withinRequestBudget(this.auth.ensureValidToken(options), options);
     checkRequestBudget(options);
-    const accountId = await withinRequestBudget(this.ensureAccountId(), options);
+    const accountId = await withinRequestBudget(this.ensureAccountId(options), options);
     for (let attempt = 0; ; attempt++) {
       checkRequestBudget(options);
       try {
@@ -1490,8 +1506,8 @@ export class BlinkApi {
         return homescreen;
       } catch (error) {
         const transientCodes = ['UND_ERR_CONNECT_TIMEOUT', 'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'UND_ERR_SOCKET'];
-        if (attempt !== 0 || !options?.retryTransient || !(error instanceof BlinkHttpError)
-          || error.failure !== 'network' || !transientCodes.includes(error.networkDiagnostic?.code ?? '')) throw error;
+        if (attempt !== 0 || !options?.retryTransient || !isBlinkNetworkFailure(error)
+          || !transientCodes.includes(error.networkDiagnostic?.code ?? '')) throw error;
         await budgetedDelay(500 + Math.floor(Math.random() * 501), options);
       }
     }
@@ -2066,8 +2082,8 @@ export class BlinkApi {
     { kind: 'retire', networkId: owner.networkId, commandId: owner.commandId });
   }
 
-  private async ensureAccountId(): Promise<number> {
-    if (!this.auth.getAccountId()) await this.login();
+  private async ensureAccountId(options?: BlinkNetworkFailureOptions): Promise<number> {
+    if (!this.auth.getAccountId()) await this.login(undefined, options);
     const accountId = this.auth.getAccountId();
     if (!accountId) {
       throw new Error('Blink account id is not set');

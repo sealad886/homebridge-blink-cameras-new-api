@@ -50,7 +50,7 @@ export const NATIVE_RECORDING_CONFIG_FIELDS = Object.freeze({
   retryIntervalSeconds: { default: 5, minimum: 1, maximum: 300 },
   maxRetries: { default: 10, minimum: 0, maximum: 100 },
   matchToleranceSeconds: { default: 15, minimum: 0, maximum: 300 },
-  catalogRefreshSeconds: { default: 60, minimum: 60, maximum: 3_600 },
+  catalogRefreshSeconds: { default: 60, minimum: 0, maximum: 3_600 },
   maxQueuedJobs: { default: 128, minimum: 1, maximum: 1_024 },
   maxJobAgeSeconds: { default: 900, minimum: 1, maximum: 86_400 },
   maxCachedBytes: { default: 128 * 1024 * 1024, minimum: 32 * 1024 * 1024, maximum: 1024 * 1024 * 1024 },

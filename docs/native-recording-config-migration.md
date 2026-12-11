@@ -329,16 +329,17 @@ defaults validated by `src/native-recording-config.ts`:
 | `retryIntervalSeconds` | 5 | 1–300 |
 | `maxRetries` | 10 | 0–100 |
 | `matchToleranceSeconds` | 15 | 0–300 |
-| `catalogRefreshSeconds` | 60 | 60–3600 |
+| `catalogRefreshSeconds` | 60 | 0–3600 |
 | `maxQueuedJobs` | 128 | 1–1024 |
 | `maxJobAgeSeconds` | 900 | 1–86400 |
 | `maxCachedBytes` | 134217728 | 33554432–1073741824 |
 
 All fields are integers. Maximum job age must be greater than the initial delay, leaving a nonempty
-ordinary acquisition window before expiry. Missing
-clip retries share completed catalogs and respect the catalog refresh interval;
-an unknown remote command outcome retains uncertainty within the bounded local
-lease described in the configuration guide, then permits a distinct action after
+ordinary acquisition window before expiry. Missing clip retries share completed
+catalogs and respect the catalog refresh interval. Zero removes routine catalog
+spacing. Provider refusal and busy-command cooldowns still apply. An unknown
+remote command outcome retains uncertainty within the bounded local lease
+described in the configuration guide, then permits a distinct action after
 expiry without replaying the old POST. Restart the Blink child bridge after reviewing and applying
 configuration. Migration does not grant Apple Home recording permission or arm
 Blink.
