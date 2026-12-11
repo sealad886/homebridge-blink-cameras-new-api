@@ -31,7 +31,7 @@ import {
 } from './blink-api/auth';
 import { InvalidAuthStateError } from './blink-api/auth-state';
 import { AuthStateChangedError } from './blink-api/auth-storage';
-import { BlinkRestVerificationRequiredError } from './blink-api/client';
+import { BlinkRestVerificationRequiredError, isBlinkTransportFailure } from './blink-api/client';
 import {
   BlinkHomescreen,
   BlinkCameraKind,
@@ -45,7 +45,7 @@ import { OutputQualityProfile } from './accessories/stream-quality';
 import { BlinkInputQuality } from './types';
 import { setHapServiceName, toHapName } from './hap-name';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
-import { withResponseBudget } from './operation-budget';
+import { OperationTimeoutError, withResponseBudget } from './operation-budget';
 import { toHapError } from './hap-errors';
 import { sampleBlinkConnection } from './blink-api/connection-diagnostics';
 import { NativeRecordingRuntime, type NativeRuntimeDevice } from './native-recording-runtime';
@@ -66,12 +66,19 @@ const DEFAULT_MOTION_TIMEOUT = 30;
 const MIN_POLL_INTERVAL = 15;
 const MIN_MOTION_TIMEOUT = 5;
 const POLL_FAILURE_THRESHOLD = 3;
+const DEFER_NETWORK_FAILURE = { deferNetworkFailure: true };
 const CONNECTION_DIAGNOSTIC_UUID = 'blink-connection-diagnostic';
 const CONNECTION_RETRY_UUID = 'blink-connection-retry';
 const CONNECTION_STATUS_SUBTYPE = 'blink-connection-status';
 const CONNECTION_RETRY_SUBTYPE = 'blink-connection-retry';
 
 type ConnectionState = 'healthy' | 'degraded' | 'faulted' | 'recovering' | 'authentication-required';
+
+class BlinkConnectionReadTimeoutError extends OperationTimeoutError {}
+
+function isConnectionTransportFailure(error: unknown): boolean {
+  return isBlinkTransportFailure(error) || error instanceof BlinkConnectionReadTimeoutError;
+}
 
 interface DeviceSettings {
   motionTimeout?: number;
@@ -138,6 +145,7 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
   private readonly feedAdmission = new CameraFeedAdmission();
 
   private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollInFlight = false;
   private readonly pollInterval: number;
   private readonly motionTimeout: number;
   private nativeRuntime?: NativeRecordingRuntime;
@@ -655,8 +663,8 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
 
   private async performDiscovery(): Promise<boolean> {
     try {
-      await this.apiClient.login(this.config.twoFactorCode);
-      const homescreen = await this.apiClient.getHomescreen();
+      await this.apiClient.login(this.config.twoFactorCode, DEFER_NETWORK_FAILURE);
+      const homescreen = await this.readConnectionHomescreen();
       if (!this.monitorActive) return false;
       await this.prepareNativeRuntime(homescreen);
       if (!this.monitorActive) return false;
@@ -670,10 +678,12 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
       return this.monitorActive;
     } catch (error) {
       if (!this.monitorActive) return false;
-      this.log.error(
-        `Device discovery failed (${this.describeConnectionFailure(error)}). ` +
-        'Check the preceding bounded authentication/API diagnostics.',
-      );
+      if (!isConnectionTransportFailure(error)) {
+        this.log.error(
+          `Device discovery failed (${this.describeConnectionFailure(error)}). ` +
+          'Check the preceding bounded authentication/API diagnostics.',
+        );
+      }
       this.setConnectionFailure(error);
       this.startPolling();
       return false;
@@ -803,7 +813,10 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
 
   private setConnectionFailure(error?: unknown): void {
     const shouldReportFailure = !this.connectionFailureConfirmed;
-    this.connectionState = this.requiresAuthenticationAction(error) ? 'authentication-required' : 'faulted';
+    const authenticationRequired = this.requiresAuthenticationAction(error);
+    const shouldReportAuthentication = authenticationRequired && this.connectionState !== 'authentication-required';
+    const startupNetworkFailure = !this.inventoryInitialized && isConnectionTransportFailure(error);
+    this.connectionState = authenticationRequired ? 'authentication-required' : 'faulted';
     if (this.connectionState === 'authentication-required' && this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -812,20 +825,24 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     this.connectionFailureConfirmed = true;
     if (shouldReportFailure) {
       this.outageConfirmedAt = Date.now();
-      this.log.warn(`Blink outage confirmed after ${this.consecutivePollFailures} failed cycles; ` +
-        `last successful poll ${this.lastSuccessfulPoll === null ? 'not yet verified' : new Date(this.lastSuccessfulPoll).toISOString()}.`);
-      if (this.connectionState !== 'authentication-required') {
-        void this.sampleConnectionDiagnostic();
+      if (startupNetworkFailure) {
+        this.log.warn('Blink network unavailable during startup. Discovery will retry automatically.');
+      } else {
+        this.log.warn(`Blink outage confirmed after ${this.consecutivePollFailures} failed cycles; ` +
+          `last successful poll ${this.lastSuccessfulPoll === null ? 'not yet verified' : new Date(this.lastSuccessfulPoll).toISOString()}.`);
+        if (!authenticationRequired) void this.sampleConnectionDiagnostic();
       }
     }
     this.updateCachedAccessoryFaults(true);
     this.ensureConnectionAccessories();
 
-    if (shouldReportFailure) {
+    if ((shouldReportFailure || shouldReportAuthentication) && !startupNetworkFailure) {
       if (error instanceof AuthStateChangedError) {
         this.log.error(
           'Blink authentication changed while Homebridge was running. Restart the Blink child bridge to use the current sign-in.',
         );
+      } else if (isConnectionTransportFailure(error)) {
+        this.log.error('Blink is unavailable in HomeKit. Connection recovery will retry automatically.');
       } else {
         this.log.error(
           'Blink is unavailable in HomeKit. Check the Homebridge host network and Blink sign-in, then turn on "Retry Blink Connection".',
@@ -939,6 +956,17 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     return this.performConnectionRecovery(authenticate);
   }
 
+  private async readConnectionHomescreen(recovering = false): Promise<BlinkHomescreen> {
+    try {
+      return await this.apiClient.getHomescreen(recovering
+        ? { ...DEFER_NETWORK_FAILURE, deadline: Date.now() + 25_000, retryTransient: true }
+        : DEFER_NETWORK_FAILURE);
+    } catch (error) {
+      if (error instanceof OperationTimeoutError) throw new BlinkConnectionReadTimeoutError();
+      throw error;
+    }
+  }
+
   private async performConnectionRecovery(authenticate: boolean): Promise<boolean> {
     const startedFaulted = !this.operational;
     if (startedFaulted) {
@@ -947,9 +975,9 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     }
     try {
       if (authenticate) {
-        await this.apiClient.login(this.config.twoFactorCode);
+        await this.apiClient.login(this.config.twoFactorCode, DEFER_NETWORK_FAILURE);
       }
-      const homescreen = await this.apiClient.getHomescreen({ deadline: Date.now() + 25000, retryTransient: true });
+      const homescreen = await this.readConnectionHomescreen(true);
       if (!this.monitorActive) return false;
       await this.prepareNativeRuntime(homescreen);
       if (!this.monitorActive) return false;
@@ -970,7 +998,9 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     } catch (error) {
       if (!this.monitorActive) return false;
       if (startedFaulted || authenticate) {
-        this.log.error(`Blink connection recovery failed (${this.describeConnectionFailure(error)}).`);
+        if (!isConnectionTransportFailure(error)) {
+          this.log.error(`Blink connection recovery failed (${this.describeConnectionFailure(error)}).`);
+        }
         this.setConnectionFailure(error);
         if (!this.pollTimer) this.startPolling();
       }
@@ -1173,26 +1203,29 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
    * Poll device states from homescreen; native motion arrives independently
    */
   private async pollDeviceStates(): Promise<void> {
-    if (!this.monitorActive || this.connectionState === 'authentication-required') {
-      return;
-    }
+    if (!this.monitorActive || this.connectionState === 'authentication-required' || this.pollInFlight) return;
+    this.pollInFlight = true;
     try {
       await this.recoverConnection(!this.inventoryInitialized);
-      if (!this.monitorActive) return;
-
     } catch (error) {
+      if (!this.monitorActive) return;
+      const networkFailure = isConnectionTransportFailure(error);
       if (this.firstFailedPoll === null) {
         this.firstFailedPoll = Date.now();
-        this.log.warn('Blink polling degraded; recording outage start.');
+        if (this.inventoryInitialized || !networkFailure) {
+          this.log.warn('Blink polling degraded; recording outage start.');
+        }
       }
       this.consecutivePollFailures++;
-      this.log.error(`Polling failed (${this.describeConnectionFailure(error)}).`);
-      if (this.consecutivePollFailures === POLL_FAILURE_THRESHOLD) {
+      if (!networkFailure) this.log.error(`Polling failed (${this.describeConnectionFailure(error)}).`);
+      if (this.consecutivePollFailures === POLL_FAILURE_THRESHOLD && (this.inventoryInitialized || !networkFailure)) {
         this.setConnectionFailure(error);
       } else if (this.operational) {
         this.connectionState = 'degraded';
         this.updateConnectionAccessoryState();
       }
+    } finally {
+      this.pollInFlight = false;
     }
   }
 

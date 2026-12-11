@@ -125,10 +125,44 @@ describe('BlinkHttp', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it.each([false, true])('only defers socket failures in a JSON body when requested (%s)', async deferNetworkFailure => {
+    const errorLog = jest.fn();
+    const http = new BlinkHttp(mockAuth(), { ...mockConfig,
+      logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: errorLog } });
+    const stream = new ReadableStream({
+      start(controller) { controller.error(new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } })); },
+    });
+    (fetch as jest.Mock).mockResolvedValue(new Response(stream));
+    await expect(http.get('accounts/1/homescreen', { deferNetworkFailure })).rejects.toMatchObject({
+      failure: deferNetworkFailure ? 'network' : 'response',
+    });
+    expect(errorLog).toHaveBeenCalledTimes(deferNetworkFailure ? 0 : 1);
+  });
+
+  it.each([undefined, 5_000])('defers its own stalled body timeout and preserves caller deadlines (%s)', async limit => {
+    jest.useFakeTimers();
+    try {
+      const errorLog = jest.fn();
+      const http = new BlinkHttp(mockAuth(), { ...mockConfig,
+        logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: errorLog } });
+      (fetch as jest.Mock).mockResolvedValue(new Response(new ReadableStream()));
+      const request = http.get('accounts/1/homescreen', {
+        deferNetworkFailure: true, deadline: limit === undefined ? undefined : Date.now() + limit,
+      });
+      const failure = limit === undefined
+        ? expect(request).rejects.toMatchObject({ failure: 'network', networkDiagnostic: { type: 'timeout' } })
+        : expect(request).rejects.toBeInstanceOf(OperationTimeoutError);
+      await jest.advanceTimersByTimeAsync(limit ?? 30_000);
+      await failure;
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally { jest.useRealTimers(); }
+  });
+
   it('still rejects an empty response from a JSON endpoint', async () => {
     (fetch as jest.Mock).mockResolvedValue(new Response(null, { status: 200 }));
     const http = new BlinkHttp(mockAuth(), mockConfig);
-    await expect(http.get('accounts/1/networks/2/commands/3')).rejects.toMatchObject({ failure: 'response' });
+    await expect(http.get('accounts/1/networks/2/commands/3', { deferNetworkFailure: true }))
+      .rejects.toMatchObject({ failure: 'response' });
   });
 
   it.each(['accounts/0/homescreen', 'accounts/1/networks/01/state/arm', 'accounts/1/networks/1/cameras/NaN/liveview',

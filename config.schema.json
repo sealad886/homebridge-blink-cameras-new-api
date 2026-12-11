@@ -464,10 +464,10 @@
           },
           "catalogRefreshSeconds": {
             "title": "Minimum Catalog Refresh Interval (seconds)",
-            "description": "Minimum time between USB catalog preparations for one Sync Module. Jobs share a recent completed catalog.",
+            "description": "Minimum time between routine USB catalog preparations for one Sync Module. Set to 0 to remove routine spacing. Provider refusals still use a separate cooldown.",
             "type": "integer",
             "default": 60,
-            "minimum": 60,
+            "minimum": 0,
             "maximum": 3600
           },
           "maxQueuedJobs": {

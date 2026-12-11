@@ -15,7 +15,9 @@ describe('native recording configuration', () => {
   });
   it('applies configured units while rejecting unsafe/unbounded policy', () => {
     expect(resolveNativeRecordingConfig({ initialDelaySeconds: 10, retryIntervalSeconds: 2, maxRetries: 0, catalogRefreshSeconds: 90 }).catalogRefreshMs).toBe(90_000);
-    for (const invalid of [{ catalogRefreshSeconds: 5 }, { retryIntervalSeconds: 0 }, { maxRetries: -1 },
+    expect(resolveNativeRecordingConfig({ catalogRefreshSeconds: 0 }).catalogRefreshMs).toBe(0);
+    expect(resolveNativeRecordingConfig({ catalogRefreshSeconds: 5 }).catalogRefreshMs).toBe(5_000);
+    for (const invalid of [{ catalogRefreshSeconds: -1 }, { retryIntervalSeconds: 0 }, { maxRetries: -1 },
       { maxCachedBytes: 1 }, { initialDelaySeconds: 1.5 }, { initialDelaySeconds: 100, maxJobAgeSeconds: 50 }]) {
       expect(() => resolveNativeRecordingConfig(invalid)).toThrow();
     }

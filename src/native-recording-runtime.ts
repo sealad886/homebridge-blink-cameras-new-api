@@ -118,6 +118,7 @@ export interface NativeRecordingRuntimeOptions {
   eventSourceFactory?: (options: FcmEventSourceOptions) => Pick<FcmEventSource, 'setDemand' | 'reconnect' | 'stop'>;
 }
 
+const MIN_MODULE_REFUSAL_BACKOFF_MS = 60_000;
 const MAX_STATE_BYTES = 4 * 1024 * 1024;
 const MAX_PERSISTED_DOWNLOADS = 1_024;
 const MAX_CONSUMED_CLIPS = 2_048;
@@ -926,7 +927,7 @@ export class NativeRecordingRuntime {
     // still charges the attempt and ends the job at its original age limit.
     const conflict = result.busy || result.httpStatus === 409;
     const multiplier = conflict ? 2 ** Math.min(attempt - 1, 2) : 1;
-    const delay = this.options.config.catalogRefreshMs * multiplier;
+    const delay = Math.max(this.options.config.catalogRefreshMs, MIN_MODULE_REFUSAL_BACKOFF_MS) * multiplier;
     await this.commit(next => { next.refusedUntil[moduleId] = Date.now() + delay; });
     return { status: 'missing' };
   }

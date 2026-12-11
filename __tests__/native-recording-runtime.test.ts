@@ -2071,11 +2071,12 @@ describe('native recording runtime composition', () => {
     expect(f.transport.postEmpty).not.toHaveBeenCalled(); expect(f.prepare).not.toHaveBeenCalled();
   });
 
-  it('keeps missing retries local until the independent catalog cooldown permits another prepare', async () => {
-    const f = await setup({ config: { maxRetries: 1 } }); f.media.length = 0;
+  it.each([[undefined, 60_000], [0, 5_000], [20, 20_000]] as const)(
+    'runs a missing-clip retry after %j seconds of catalog spacing and a %i ms wait', async (catalogRefreshSeconds, waitMs) => {
+    const f = await setup({ config: { maxRetries: 1, catalogRefreshSeconds } }); f.media.length = 0;
     await f.push(); await jest.advanceTimersByTimeAsync(60_000);
     await until(async () => (await f.state()).core?.queue[0]?.attempts === 1 && !(await f.state()).core?.operation);
-    await jest.advanceTimersByTimeAsync(59_999);
+    await jest.advanceTimersByTimeAsync(waitMs - 1);
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('job-exhausted'));
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
@@ -2174,11 +2175,14 @@ describe('native recording runtime composition', () => {
   });
 
   it.each([
-    ['catalog', 409, [1, 2, 4, 4]],
-    ['clip', 409, [1, 2, 4, 4]],
-    ['catalog', 429, [1, 1]],
-  ] as const)('applies bounded cooldowns after repeated %s POST responses with HTTP %s', async (kind, status, cooldowns) => {
-    const f = await setup();
+    ['catalog', 409, [1, 2, 4, 4], undefined],
+    ['clip', 409, [1, 2, 4, 4], undefined],
+    ['catalog', 429, [1, 1], undefined],
+    ['catalog', 409, [1, 2, 4, 4], 0],
+    ['clip', 409, [1, 2, 4, 4], 0],
+  ] as const)('backs off %s HTTP %s using %j multipliers with %j seconds of routine spacing',
+    async (kind, status, cooldowns, catalogRefreshSeconds) => {
+    const f = await setup({ config: { catalogRefreshSeconds } });
     const send = f.transport.postEmpty.getMockImplementation()!;
     const stage = (route: { path: string }) => route.path.endsWith('/manifest/request') === (kind === 'catalog');
     const posts = () => f.transport.postEmpty.mock.calls.filter(([route]) => stage(route)).length;

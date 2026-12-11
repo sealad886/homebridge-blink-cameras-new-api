@@ -8,6 +8,8 @@ import { CameraAccessory, NetworkAccessory } from '../src/accessories';
 import { sampleBlinkConnection } from '../src/blink-api/connection-diagnostics';
 import { AuthStateChangedError } from '../src/blink-api/auth-storage';
 import { BlinkAuth, Blink2FARequiredError, BlinkTokenRefreshError } from '../src/blink-api/auth';
+import { BlinkApi as ActualBlinkApi } from '../src/blink-api/client';
+import { BlinkHttpError } from '../src/blink-api/http';
 const timers = jest.requireActual<typeof import('timers')>('timers');
 
 jest.mock('../src/blink-api');
@@ -494,13 +496,18 @@ describe('BlinkCamerasPlatform', () => {
     expect(blinkApi.getHomescreen).toHaveBeenCalledTimes(2);
   });
 
-  it('suspends automatic polling while authentication needs user action', async () => {
+  it.each([false, true])('suspends polling when authentication needs action (initial network outage: %s)', async initialOutage => {
     hapApi = createApi() as unknown as MockAPI;
+    const log = createLogger() as unknown as Logger;
     const blinkApi = buildBlinkApi();
     blinkApi.login.mockRejectedValue(new Blink2FARequiredError('2FA verification required'));
+    if (initialOutage) {
+      blinkApi.login.mockRejectedValueOnce(new BlinkHttpError('Network request failed.', 0, '', '', 'GET',
+        undefined, undefined, 'network'));
+    }
     (BlinkApi as jest.Mock).mockImplementation(() => blinkApi);
     const platform = new BlinkCamerasPlatform(
-      createLogger() as unknown as Logger,
+      log,
       { ...config, enableStreaming: false },
       hapApi,
     );
@@ -511,9 +518,10 @@ describe('BlinkCamerasPlatform', () => {
     await poll();
     await poll();
 
-    expect(blinkApi.login).toHaveBeenCalledTimes(1);
+    expect(blinkApi.login).toHaveBeenCalledTimes(initialOutage ? 2 : 1);
     expect(blinkApi.getHomescreen).not.toHaveBeenCalled();
     expect(platform.isOperational()).toBe(false);
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('Blink sign-in'));
   });
 
   it('keeps temporary token-refresh failures eligible for automatic recovery', async () => {
@@ -641,31 +649,38 @@ describe('BlinkCamerasPlatform', () => {
     expect(status?.getCharacteristic(hapApi.hap.Characteristic.StatusFault).value).toBe(1);
   });
 
-  it('faults HomeKit after repeated polling failures and clears the diagnostic on recovery', async () => {
+  it('warns once per transport failure episode, faults on the third poll, and recovers', async () => {
     hapApi = createApi() as unknown as MockAPI;
+    const log = createLogger() as unknown as Logger;
     const blinkApi = buildBlinkApi();
+    const offline = new BlinkHttpError('Network request failed.', 0, '', '', 'GET', undefined, undefined, 'network');
     blinkApi.getHomescreen
       .mockResolvedValueOnce({
         account: { account_id: 1 }, networks: [], cameras: [], doorbells: [], owls: [], sync_modules: [],
       })
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(offline)
       .mockResolvedValueOnce({
         account: { account_id: 1 }, networks: [], cameras: [], doorbells: [], owls: [], sync_modules: [],
-      });
+      })
+      .mockRejectedValueOnce(offline);
     (BlinkApi as jest.Mock).mockImplementation(() => blinkApi);
     const platform = new BlinkCamerasPlatform(
-      createLogger() as unknown as Logger,
+      log,
       { ...config, enableStreaming: false },
       hapApi,
     );
     await (platform as unknown as { discoverDevices: () => Promise<boolean> }).discoverDevices();
+    jest.mocked(log.warn).mockClear();
     const poll = (platform as unknown as { pollDeviceStates: () => Promise<void> }).pollDeviceStates.bind(platform);
+    const degraded = 'Blink polling degraded; recording outage start.';
 
     await poll();
     await poll();
     expect(platform.isOperational()).toBe(true);
+    expect(jest.mocked(log.warn).mock.calls).toEqual([[degraded]]);
+    expect(log.error).not.toHaveBeenCalled();
     expect(sampleBlinkConnection).not.toHaveBeenCalled();
     await poll();
     expect(platform.isOperational()).toBe(false);
@@ -678,6 +693,12 @@ describe('BlinkCamerasPlatform', () => {
       ?.getServiceById(hapApi.hap.Service.ContactSensor, 'blink-connection-status');
     expect(connection?.getCharacteristic(hapApi.hap.Characteristic.ContactSensorState).value).toBe(0);
     expect(blinkApi.login).toHaveBeenCalledTimes(1);
+
+    await poll();
+    expect(platform.isOperational()).toBe(true);
+    expect(jest.mocked(log.warn).mock.calls.filter(([message]) => message === degraded)).toHaveLength(2);
+    expect(log.error).toHaveBeenCalledTimes(1);
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('retry automatically'));
   });
 
   it('coalesces concurrent runtime recovery without reconciling accessory inventory', async () => {
@@ -738,6 +759,119 @@ describe('BlinkCamerasPlatform', () => {
     expect(platform.accessories.filter(accessory => accessory.context.device)
       .map(accessory => accessory.context.device.name)).toEqual(['Recovered Network']);
     expect((platform as unknown as { networkAccessories: Map<number, unknown> }).networkAccessories.has(9)).toBe(true);
+  });
+
+  it.each(['/v1/users/tier_info', '/v2/users/info', '/v4/accounts/1/homescreen', '/oauth/token'])(
+    'retries startup automatically after a transport failure on %s', async failedRoute => {
+      const refresh = failedRoute === '/oauth/token';
+      jest.spyOn(timers, 'setInterval').mockImplementation(globalThis.setInterval);
+      jest.spyOn(timers, 'clearInterval').mockImplementation(globalThis.clearInterval);
+      hapApi = createApi() as unknown as MockAPI;
+      const log = createLogger() as unknown as Logger;
+      (BlinkApi as jest.Mock).mockImplementation(clientConfig => new ActualBlinkApi({
+        ...clientConfig, authStoragePath: undefined, legacyAuthStoragePath: undefined,
+        authStorage: {
+          load: jest.fn().mockResolvedValue({
+            accessToken: 'stored-test-token', refreshToken: 'stored-test-refresh', oauthClientId: 'android',
+            tokenExpiry: new Date(Date.now() + (refresh ? -1 : 7_200_000)).toISOString(), accountId: 1, clientId: 2,
+          }),
+          save: jest.fn(), clear: jest.fn(),
+        },
+      }));
+      const responses = {
+        '/oauth/token': { access_token: 'refreshed-test-token', expires_in: 7200, token_type: 'Bearer' },
+        '/v1/users/tier_info': { tier: 'prod', account_id: 1 },
+        '/v2/users/info': { account_id: 1, client_id: 2 },
+        '/v4/accounts/1/homescreen': {
+          account: { account_id: 1 }, sync_modules: [], cameras: [], doorbells: [], owls: [],
+          networks: [{ id: 9, name: 'Recovered Network', armed: false }],
+        },
+      };
+      const routes = Object.keys(responses).filter(route => refresh || route !== '/oauth/token');
+      const calls: string[] = [];
+      let online = false;
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+        const route = new URL(String(input)).pathname.replace(/^\/api\//, '/') as keyof typeof responses;
+        calls.push(route);
+        if (!online && route === failedRoute) {
+          throw new TypeError('fetch failed', { cause: { code: 'ENETUNREACH' } });
+        }
+        return Response.json(responses[route]);
+      });
+      const platform = new BlinkCamerasPlatform(log, { ...config, enableStreaming: false }, hapApi);
+      jest.spyOn(platform as unknown as { prepareNativeRuntime: () => Promise<void> }, 'prepareNativeRuntime')
+        .mockResolvedValue(undefined);
+      hapApi.emit('didFinishLaunching');
+      await jest.advanceTimersByTimeAsync(refresh ? 7_000 : 0);
+      expect(calls).toEqual(refresh ? [failedRoute, failedRoute, failedRoute] : routes.slice(0, routes.indexOf(failedRoute) + 1));
+      expect(platform.isOperational()).toBe(false);
+      expect(log.info).toHaveBeenCalledWith('Starting status polling every 60 seconds');
+
+      await jest.advanceTimersByTimeAsync(refresh ? 67_000 : 61_000);
+      expect(jest.mocked(log.warn).mock.calls).toEqual([
+        ['Blink network unavailable during startup. Discovery will retry automatically.'],
+      ]);
+      expect(log.error).not.toHaveBeenCalled();
+
+      online = true;
+      calls.length = 0;
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(calls).toEqual(routes);
+      expect(platform.isOperational()).toBe(true);
+      expect(platform.accessories.filter(accessory => accessory.context.device)
+        .map(accessory => accessory.context.device.name)).toEqual(['Recovered Network']);
+      expect(log.info).toHaveBeenCalledWith('Blink connection restored; cleared the HomeKit connection fault.');
+    },
+  );
+
+  it('counts three distinct homescreen timeouts when the poll interval is shorter than the read deadline', async () => {
+    jest.spyOn(timers, 'setInterval').mockImplementation(globalThis.setInterval);
+    jest.spyOn(timers, 'clearInterval').mockImplementation(globalThis.clearInterval);
+    hapApi = createApi() as unknown as MockAPI;
+    const log = createLogger() as unknown as Logger;
+    (BlinkApi as jest.Mock).mockImplementation(clientConfig => new ActualBlinkApi({
+      ...clientConfig, authStoragePath: undefined, legacyAuthStoragePath: undefined,
+      authStorage: {
+        load: jest.fn().mockResolvedValue({
+          accessToken: 'stored-test-token', refreshToken: 'stored-test-refresh', oauthClientId: 'android',
+          tokenExpiry: new Date(Date.now() + 7_200_000).toISOString(), accountId: 1, clientId: 2,
+        }),
+        save: jest.fn(), clear: jest.fn(),
+      },
+    }));
+    let online = true;
+    let homescreenRequests = 0;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const route = new URL(String(input)).pathname;
+      if (!route.endsWith('/homescreen')) return Response.json({ account_id: 1, client_id: 2, tier: 'prod' });
+      homescreenRequests++;
+      if (!online) return new Promise(() => undefined);
+      return Response.json({ account: { account_id: 1 }, sync_modules: [], networks: [], cameras: [], doorbells: [], owls: [] });
+    });
+    const platform = new BlinkCamerasPlatform(log, { ...config, enableStreaming: false, pollInterval: 15 }, hapApi);
+    jest.spyOn(platform as unknown as { prepareNativeRuntime: () => Promise<void> }, 'prepareNativeRuntime')
+      .mockResolvedValue(undefined);
+    hapApi.emit('didFinishLaunching');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(platform.isOperational()).toBe(true);
+
+    online = false;
+    await jest.advanceTimersByTimeAsync(99_999);
+    expect(homescreenRequests).toBe(4);
+    expect(platform.isOperational()).toBe(true);
+    expect(jest.mocked(log.warn).mock.calls).toEqual([['Blink polling degraded; recording outage start.']]);
+    expect(log.error).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(1);
+    expect(platform.isOperational()).toBe(false);
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('outage confirmed after 3 failed cycles'));
+    expect(log.error).toHaveBeenCalledTimes(1);
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('retry automatically'));
+
+    online = true;
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(homescreenRequests).toBe(5);
+    expect(platform.isOperational()).toBe(true);
   });
 
   it.each(['1', 'Away'])('excludes a whole network by %s, removes its cached accessories, and supports re-enabling', async (identifier) => {

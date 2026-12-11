@@ -54,6 +54,7 @@ import { HostedOAuthCoordinator } from './hosted-oauth';
 import { buildRefreshForm, resolveOAuthProfile } from './oauth-profile';
 import { InvalidAuthStateError, isPersistedAuthState } from './auth-state';
 import { AuthStateChangedError, FileAuthStorage } from './auth-storage';
+import { describeNetworkResponseFailure, type BlinkNetworkFailureOptions } from './network-diagnostics';
 
 type FetchResponse = Awaited<ReturnType<typeof fetch>>;
 
@@ -328,7 +329,10 @@ export class BlinkSignInRequiredError extends Error {
 }
 
 export class BlinkTokenRefreshError extends Error {
-  constructor(public readonly category: 'temporary' | 'response' | 'storage') {
+  constructor(
+    public readonly category: 'temporary' | 'response' | 'storage',
+    public readonly transportFailure = false,
+  ) {
     super(category === 'storage'
       ? 'Blink refreshed authentication could not be saved. Check Homebridge storage and try again.'
       : category === 'temporary'
@@ -336,6 +340,11 @@ export class BlinkTokenRefreshError extends Error {
         : 'Blink token refresh returned an invalid response. Try again later.');
     this.name = 'BlinkTokenRefreshError';
   }
+}
+
+export function isBlinkAuthNetworkFailure(error: unknown): boolean {
+  return (error instanceof BlinkAuthenticationError && error.details.status === 0)
+    || (error instanceof BlinkTokenRefreshError && error.transportFailure);
 }
 
 export class BlinkAuth {
@@ -397,6 +406,7 @@ export class BlinkAuth {
     stepLabel: string,
     url: string,
     init: globalThis.RequestInit,
+    options?: BlinkNetworkFailureOptions,
   ): Promise<FetchResponse> {
     const requestId = randomUUID().slice(0, 8);
     const method = init.method ?? 'GET';
@@ -422,7 +432,7 @@ export class BlinkAuth {
             new Promise<never>((_resolve, reject) => {
               timer = setTimeout(() => {
                 controller.abort();
-                reject(new BlinkTokenRefreshError('temporary'));
+                reject(new BlinkTokenRefreshError('temporary', true));
               }, Math.max(0, deadline - Date.now()));
             }),
           ]);
@@ -441,7 +451,8 @@ export class BlinkAuth {
                   : readBoundedBody(target, { kind: /Token|Refresh/i.test(stepLabel) ? 'oauth-json' : 'oauth-html', deadline, signal: controller.signal }).then(body => body.toString('utf8')));
               } catch (error) {
                 if (error instanceof BlinkTokenRefreshError) throw error;
-                throw new BlinkTokenRefreshError(error instanceof SyntaxError ? 'response' : 'temporary');
+                const transportFailure = describeNetworkResponseFailure(error, url, startTime) !== undefined;
+                throw new BlinkTokenRefreshError(error instanceof SyntaxError ? 'response' : 'temporary', transportFailure);
               }
             };
           }
@@ -451,7 +462,9 @@ export class BlinkAuth {
       });
     } catch {
       const elapsed = Date.now() - startTime;
-      this.log.error(`[Auth] [${requestId}] Network error during "${stepLabel}" after ${elapsed}ms.`);
+      const message = `[Auth] [${requestId}] Network error during "${stepLabel}" after ${elapsed}ms.`;
+      if (options?.deferNetworkFailure) this.logDebug(message);
+      else this.log.error(message);
       this.logDebug(`[${requestId}] Network request failed.`);
       throw new BlinkAuthenticationError(
         `Network error during ${stepLabel}`,
@@ -788,7 +801,7 @@ export class BlinkAuth {
    * Step 1: Initialize OAuth session with PKCE
    * GET /oauth/v2/authorize
    */
-  private async oauthAuthorizeRequest(): Promise<void> {
+  private async oauthAuthorizeRequest(options?: BlinkNetworkFailureOptions): Promise<void> {
     const { codeVerifier, codeChallenge } = generatePKCEPair();
     const state = generateOAuthState();
 
@@ -827,7 +840,7 @@ export class BlinkAuth {
       method: 'GET',
       headers,
       redirect: 'manual',
-    });
+    }, options);
 
     this.extractAndMergeCookies(response);
     await this.discardResponse(response);
@@ -837,7 +850,7 @@ export class BlinkAuth {
    * Step 2: Get signin page and extract CSRF token
    * GET /oauth/v2/signin
    */
-  private async oauthGetSigninPage(): Promise<string> {
+  private async oauthGetSigninPage(options?: BlinkNetworkFailureOptions): Promise<string> {
     const signinUrl = getOAuthSigninUrl(this.config);
 
     const headers = new Headers({
@@ -851,7 +864,7 @@ export class BlinkAuth {
     const response = await this.authFetch('Step 2: Get Signin Page', signinUrl, {
       method: 'GET',
       headers,
-    });
+    }, options);
 
     this.extractAndMergeCookies(response);
 
@@ -887,7 +900,7 @@ export class BlinkAuth {
    * - 302: Success (redirect to authorize)
    * - 412: 2FA required (JSON body with phone, user_id, etc.)
    */
-  private async oauthSignin(csrfToken: string): Promise<boolean> {
+  private async oauthSignin(csrfToken: string, options?: BlinkNetworkFailureOptions): Promise<boolean> {
     const signinUrl = getOAuthSigninUrl(this.config);
 
     // Use same field names as blinkpy: username, password, csrf-token
@@ -913,7 +926,7 @@ export class BlinkAuth {
       headers,
       body: formData.toString(),
       redirect: 'manual',
-    });
+    }, options);
 
     this.extractAndMergeCookies(response);
     if (response.status !== 200) await this.discardResponse(response);
@@ -986,7 +999,7 @@ export class BlinkAuth {
    * - 201: Success, body contains {"status":"auth-completed"}
    * - 302: Success, redirect to authorize
    */
-  private async oauthVerify2FA(pin: string): Promise<boolean> {
+  private async oauthVerify2FA(pin: string, options?: BlinkNetworkFailureOptions): Promise<boolean> {
     if (!this.oauthSession?.csrfToken) {
       throw new Error('No OAuth session or CSRF token for 2FA verification');
     }
@@ -1016,7 +1029,7 @@ export class BlinkAuth {
       headers,
       body: formData.toString(),
       redirect: 'manual',
-    });
+    }, options);
 
     this.extractAndMergeCookies(response);
     await this.discardResponse(response);
@@ -1050,7 +1063,7 @@ export class BlinkAuth {
    * The server session remembers the original OAuth request parameters.
    * Sending params again causes redirect back to signin.
    */
-  private async oauthGetAuthorizationCode(): Promise<string> {
+  private async oauthGetAuthorizationCode(options?: BlinkNetworkFailureOptions): Promise<string> {
     if (!this.oauthSession) {
       throw new Error('No OAuth session');
     }
@@ -1075,7 +1088,7 @@ export class BlinkAuth {
       method: 'GET',
       headers,
       redirect: 'manual',
-    });
+    }, options);
 
     this.extractAndMergeCookies(response);
     await this.discardResponse(response);
@@ -1107,11 +1120,11 @@ export class BlinkAuth {
    * - hardware_id: device identifier
    * - app_brand: blink
    */
-  private async oauthExchangeCode(authorizationCode: string): Promise<void> {
-    await this.enqueueTokenTransition(() => this.oauthExchangeCodeUnlocked(authorizationCode));
+  private async oauthExchangeCode(authorizationCode: string, options?: BlinkNetworkFailureOptions): Promise<void> {
+    await this.enqueueTokenTransition(() => this.oauthExchangeCodeUnlocked(authorizationCode, options));
   }
 
-  private async oauthExchangeCodeUnlocked(authorizationCode: string): Promise<void> {
+  private async oauthExchangeCodeUnlocked(authorizationCode: string, options?: BlinkNetworkFailureOptions): Promise<void> {
     if (!this.oauthSession) {
       throw new Error('No OAuth session');
     }
@@ -1143,7 +1156,7 @@ export class BlinkAuth {
       method: 'POST',
       headers,
       body: formData.toString(),
-    });
+    }, options);
 
     if (!response.ok) {
       await this.handleAuthError('token_exchange', response);
@@ -1174,10 +1187,10 @@ export class BlinkAuth {
    *
    * @throws Blink2FARequiredError if 2FA verification is needed
    */
-  async login(): Promise<void> {
+  async login(options?: BlinkNetworkFailureOptions): Promise<void> {
     if (this.twoFactorInFlight) return this.twoFactorInFlight;
     if (this.loginInFlight) return this.loginInFlight;
-    const login = this.loginUnlocked();
+    const login = this.loginUnlocked(options);
     this.loginInFlight = login;
     try {
       await login;
@@ -1186,7 +1199,7 @@ export class BlinkAuth {
     }
   }
 
-  private async loginUnlocked(): Promise<void> {
+  private async loginUnlocked(options?: BlinkNetworkFailureOptions): Promise<void> {
     if (this.config.authLocked) {
       throw this.legacyLoginUnavailableError();
     }
@@ -1212,13 +1225,13 @@ export class BlinkAuth {
     this.oauthSession = null;
 
     // Step 1: Initialize OAuth session with PKCE
-    await this.oauthAuthorizeRequest();
+    await this.oauthAuthorizeRequest(options);
 
     // Step 2: Get signin page and CSRF token
-    const csrfToken = await this.oauthGetSigninPage();
+    const csrfToken = await this.oauthGetSigninPage(options);
 
     // Step 3: Submit credentials
-    const signinSuccess = await this.oauthSignin(csrfToken);
+    const signinSuccess = await this.oauthSignin(csrfToken, options);
 
     // Check if 2FA is required (oauthSession is set by oauthAuthorizeRequest)
     // TypeScript control-flow doesn't track this, so we use a non-null assertion
@@ -1229,7 +1242,7 @@ export class BlinkAuth {
       // If a 2FA code was provided in config (and not locked), try it automatically
       if (this.config.twoFactorCode && !this.config.authLocked) {
         this.logDebug('login → auto-submitting 2FA code from config');
-        await this.complete2FAUnlocked(this.config.twoFactorCode);
+        await this.complete2FAUnlocked(this.config.twoFactorCode, options);
         return;
       }
 
@@ -1246,10 +1259,10 @@ export class BlinkAuth {
     this.logDebug('login → signin succeeded → getting authorization code');
 
     // Step 5: Get authorization code (if not already captured)
-    const authorizationCode = await this.oauthGetAuthorizationCode();
+    const authorizationCode = await this.oauthGetAuthorizationCode(options);
 
     // Step 6: Exchange code for tokens
-    await this.oauthExchangeCode(authorizationCode);
+    await this.oauthExchangeCode(authorizationCode, options);
     this.stateLoaded = true;
 
     this.logDebug('login → OAuth 2.0 login completed successfully');
@@ -1260,7 +1273,7 @@ export class BlinkAuth {
    *
    * @param pin - The 2FA PIN received via email/SMS
    */
-  async complete2FA(pin: string): Promise<void> {
+  async complete2FA(pin: string, options?: BlinkNetworkFailureOptions): Promise<void> {
     if (this.twoFactorInFlight) return this.twoFactorInFlight;
     const complete = (async () => {
       if (this.loginInFlight) {
@@ -1271,7 +1284,7 @@ export class BlinkAuth {
         }
         if (!this.oauthSession?.requires2FA && this.accessToken) return;
       }
-      await this.complete2FAUnlocked(pin);
+      await this.complete2FAUnlocked(pin, options);
     })();
     this.twoFactorInFlight = complete;
     try {
@@ -1281,7 +1294,7 @@ export class BlinkAuth {
     }
   }
 
-  private async complete2FAUnlocked(pin: string): Promise<void> {
+  private async complete2FAUnlocked(pin: string, options?: BlinkNetworkFailureOptions): Promise<void> {
     if (!this.oauthSession) {
       throw new Error('No OAuth session. Call login() first.');
     }
@@ -1294,16 +1307,16 @@ export class BlinkAuth {
     }
 
     // Step 4: Verify 2FA
-    const verified = await this.oauthVerify2FA(pin);
+    const verified = await this.oauthVerify2FA(pin, options);
     if (!verified) {
       throw new Error('2FA verification failed');
     }
 
     // Step 5: Get authorization code
-    const authorizationCode = await this.oauthGetAuthorizationCode();
+    const authorizationCode = await this.oauthGetAuthorizationCode(options);
 
     // Step 6: Exchange code for tokens
-    await this.oauthExchangeCode(authorizationCode);
+    await this.oauthExchangeCode(authorizationCode, options);
     this.stateLoaded = true;
 
     this.logDebug('2FA verification and login completed successfully');
@@ -1313,13 +1326,16 @@ export class BlinkAuth {
    * Refresh tokens using refresh_token grant.
    * Retries transient network errors up to REFRESH_MAX_RETRIES times.
    */
-  async refreshTokens(reason: 'requested' | 'missing-token' | 'expired' | 'proactive' = 'requested'): Promise<void> {
+  async refreshTokens(
+    reason: 'requested' | 'missing-token' | 'expired' | 'proactive' = 'requested',
+    options?: BlinkNetworkFailureOptions,
+  ): Promise<void> {
     if (this.refreshInFlight) {
       await this.refreshInFlight;
       return;
     }
 
-    const refresh = this.enqueueTokenTransition(() => this.refreshTokensUnlocked(reason));
+    const refresh = this.enqueueTokenTransition(() => this.refreshTokensUnlocked(reason, options));
     this.refreshInFlight = refresh;
     try {
       await refresh;
@@ -1330,7 +1346,10 @@ export class BlinkAuth {
     }
   }
 
-  private async refreshTokensUnlocked(reason: 'requested' | 'missing-token' | 'expired' | 'proactive'): Promise<void> {
+  private async refreshTokensUnlocked(
+    reason: 'requested' | 'missing-token' | 'expired' | 'proactive',
+    options?: BlinkNetworkFailureOptions,
+  ): Promise<void> {
     await this.ensureStateLoaded();
     if (!this.refreshToken) {
       this.logDebug('Cannot refresh: no refresh token available');
@@ -1368,16 +1387,17 @@ export class BlinkAuth {
           attempt === 0 ? 'Token Refresh' : `Token Refresh (retry ${attempt})`,
           tokenUrl,
           { method: 'POST', headers, body: formData.toString() },
+          options,
         );
       } catch (error) {
-        const requestError = error as Error;
-        const isTransient = requestError instanceof BlinkAuthenticationError
-          && requestError.details.status === 0;
-        if (isTransient && attempt < REFRESH_MAX_RETRIES) {
-          this.log.warn(`[Auth] Token refresh attempt ${attempt + 1} failed; retrying.`);
+        const transportFailure = isBlinkAuthNetworkFailure(error);
+        if (transportFailure && attempt < REFRESH_MAX_RETRIES) {
+          const message = `[Auth] Token refresh attempt ${attempt + 1} failed; retrying.`;
+          if (options?.deferNetworkFailure) this.logDebug(message);
+          else this.log.warn(message);
           continue;
         }
-        throw new BlinkTokenRefreshError('temporary');
+        throw new BlinkTokenRefreshError('temporary', transportFailure);
       }
 
       if (!response.ok) {
@@ -1497,7 +1517,7 @@ export class BlinkAuth {
     throw error;
   }
 
-  async ensureValidToken(): Promise<void> {
+  async ensureValidToken(options?: BlinkNetworkFailureOptions): Promise<void> {
     try {
       await this.ensureStateLoaded();
     } catch (error) {
@@ -1505,27 +1525,27 @@ export class BlinkAuth {
         throw error;
       }
       this.log.warn('[Auth] Persisted auth state unavailable; replacing it through legacy sign-in.');
-      await this.login();
+      await this.login(options);
       return;
     }
     if (!this.accessToken) {
       if (this.oauthClientId === 'android') {
         this.logDebug('ensureValidToken → hosted access token missing → refreshing');
-        await this.refreshTokens('missing-token');
+        await this.refreshTokens('missing-token', options);
         return;
       }
       if (!this.canUseLegacyCredentialLogin()) {
         throw this.legacyLoginUnavailableError();
       }
       this.logDebug('ensureValidToken → no access token → initiating legacy login');
-      await this.login();
+      await this.login(options);
       return;
     }
 
     if (this.isTokenExpired()) {
       this.logDebug('ensureValidToken → access token expired → refreshing');
       try {
-        await this.refreshTokens('expired');
+        await this.refreshTokens('expired', options);
       } catch (error) {
         if (error instanceof AuthStateChangedError || error instanceof BlinkTokenRefreshError) throw error;
         if (this.oauthClientId === 'android') {
@@ -1536,16 +1556,18 @@ export class BlinkAuth {
         }
         this.log.warn('[Auth] Token refresh failed; attempting legacy credential login.');
         this.logDebug('ensureValidToken → refresh failed → falling back to legacy login()');
-        await this.login();
+        await this.login(options);
       }
     } else if (this.isTokenExpiringSoon()) {
       this.logDebug(`ensureValidToken → token expiring soon (expires ${this.tokenExpiry?.toISOString()}) → proactive refresh`);
       try {
-        await this.refreshTokens('proactive');
+        await this.refreshTokens('proactive', options);
       } catch (error) {
         if (error instanceof AuthStateChangedError) throw error;
         if (error instanceof BlinkTokenRefreshError && error.category === 'temporary' && !this.isTokenExpired()) {
-          this.log.warn('[Auth] Token refresh temporarily unavailable; continuing with the unexpired token.');
+          const message = '[Auth] Token refresh temporarily unavailable; continuing with the unexpired token.';
+          if (options?.deferNetworkFailure && isBlinkAuthNetworkFailure(error)) this.logDebug(message);
+          else this.log.warn(message);
           return;
         }
         if (this.oauthClientId === 'android') {
