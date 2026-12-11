@@ -114,6 +114,18 @@ jobs:
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg
+          elif [[ "$RUNNER_OS" == "macOS" && "$RUNNER_ARCH" == "X64" ]]; then
+            # Homebrew stopped shipping Intel bottles. Pin the signed Evermeet release for CI only.
+            ffmpeg_dir="$(mktemp -d "$RUNNER_TEMP/ffmpeg.XXXXXX")"
+            archive="$ffmpeg_dir/ffmpeg-9.1.zip"
+            curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
+              --retry 2 --connect-timeout 15 --max-time 120 \
+              https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip --output "$archive"
+            printf '%s  %s\n' '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a' "$archive" \
+              | shasum -a 256 --check
+            unzip -p "$archive" ffmpeg > "$ffmpeg_dir/ffmpeg"
+            chmod +x "$ffmpeg_dir/ffmpeg"
+            export PATH="$ffmpeg_dir:$PATH"
           elif [[ "$RUNNER_OS" == "macOS" ]]; then
             command -v ffmpeg || brew install ffmpeg
           else
