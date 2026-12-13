@@ -10,6 +10,7 @@ import { AuthStateChangedError } from '../src/blink-api/auth-storage';
 import { BlinkAuth, Blink2FARequiredError, BlinkTokenRefreshError } from '../src/blink-api/auth';
 import { BlinkApi as ActualBlinkApi } from '../src/blink-api/client';
 import { BlinkHttpError } from '../src/blink-api/http';
+import { describeNetworkFailure } from '../src/blink-api/network-diagnostics';
 const timers = jest.requireActual<typeof import('timers')>('timers');
 
 jest.mock('../src/blink-api');
@@ -653,7 +654,9 @@ describe('BlinkCamerasPlatform', () => {
     hapApi = createApi() as unknown as MockAPI;
     const log = createLogger() as unknown as Logger;
     const blinkApi = buildBlinkApi();
-    const offline = new BlinkHttpError('Network request failed.', 0, '', '', 'GET', undefined, undefined, 'network');
+    const diagnostic = describeNetworkFailure({ cause: { code: 'ENOTFOUND' } }, 'https://private-endpoint.example', 0, 10);
+    const offline = new BlinkHttpError('Network request failed with private details.', 0, '', '', 'GET',
+      undefined, undefined, 'network', diagnostic);
     blinkApi.getHomescreen
       .mockResolvedValueOnce({
         account: { account_id: 1 }, networks: [], cameras: [], doorbells: [], owls: [], sync_modules: [],
@@ -664,7 +667,7 @@ describe('BlinkCamerasPlatform', () => {
       .mockResolvedValueOnce({
         account: { account_id: 1 }, networks: [], cameras: [], doorbells: [], owls: [], sync_modules: [],
       })
-      .mockRejectedValueOnce(offline);
+      .mockRejectedValueOnce(new BlinkHttpError('Network request failed.', 0, '', '', 'GET', undefined, undefined, 'network'));
     (BlinkApi as jest.Mock).mockImplementation(() => blinkApi);
     const platform = new BlinkCamerasPlatform(
       log,
@@ -679,7 +682,7 @@ describe('BlinkCamerasPlatform', () => {
     await poll();
     await poll();
     expect(platform.isOperational()).toBe(true);
-    expect(jest.mocked(log.warn).mock.calls).toEqual([[degraded]]);
+    expect(jest.mocked(log.warn).mock.calls).toEqual([[`${degraded} Failure category is dns.`]]);
     expect(log.error).not.toHaveBeenCalled();
     expect(sampleBlinkConnection).not.toHaveBeenCalled();
     await poll();
@@ -696,7 +699,10 @@ describe('BlinkCamerasPlatform', () => {
 
     await poll();
     expect(platform.isOperational()).toBe(true);
-    expect(jest.mocked(log.warn).mock.calls.filter(([message]) => message === degraded)).toHaveLength(2);
+    expect(jest.mocked(log.warn).mock.calls.filter(([message]) => message.startsWith(degraded))).toEqual([
+      [`${degraded} Failure category is dns.`],
+      [`${degraded} Failure category is network.`],
+    ]);
     expect(log.error).toHaveBeenCalledTimes(1);
     expect(log.error).toHaveBeenCalledWith(expect.stringContaining('retry automatically'));
   });
@@ -859,7 +865,7 @@ describe('BlinkCamerasPlatform', () => {
     await jest.advanceTimersByTimeAsync(99_999);
     expect(homescreenRequests).toBe(4);
     expect(platform.isOperational()).toBe(true);
-    expect(jest.mocked(log.warn).mock.calls).toEqual([['Blink polling degraded; recording outage start.']]);
+    expect(jest.mocked(log.warn).mock.calls).toEqual([['Blink polling degraded; recording outage start. Failure category is timeout.']]);
     expect(log.error).not.toHaveBeenCalled();
 
     await jest.advanceTimersByTimeAsync(1);

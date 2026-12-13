@@ -32,6 +32,7 @@ import {
 import { InvalidAuthStateError } from './blink-api/auth-state';
 import { AuthStateChangedError } from './blink-api/auth-storage';
 import { BlinkRestVerificationRequiredError, isBlinkTransportFailure } from './blink-api/client';
+import { isBlinkNetworkFailure } from './blink-api/http';
 import {
   BlinkHomescreen,
   BlinkCameraKind,
@@ -911,6 +912,9 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
   }
 
   private describeConnectionFailure(error: unknown): string {
+    if (error instanceof BlinkConnectionReadTimeoutError) return 'timeout';
+    if (isBlinkNetworkFailure(error)) return error.networkDiagnostic?.type ?? 'network';
+    if (isBlinkTransportFailure(error)) return 'network';
     if (!(error instanceof Error)) {
       return 'unexpected failure';
     }
@@ -1213,7 +1217,7 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
       if (this.firstFailedPoll === null) {
         this.firstFailedPoll = Date.now();
         if (this.inventoryInitialized || !networkFailure) {
-          this.log.warn('Blink polling degraded; recording outage start.');
+          this.log.warn(`Blink polling degraded; recording outage start. Failure category is ${this.describeConnectionFailure(error)}.`);
         }
       }
       this.consecutivePollFailures++;

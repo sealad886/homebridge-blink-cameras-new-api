@@ -7,6 +7,13 @@ not current installation instructions. The [release guide](docs/RELEASE.md)
 owns current promotion requirements; the [hardening ledger](docs/plans/security-hardening.md)
 owns subsequent acceptance and finding dispositions.
 
+## [2.0.2-beta.1] - 2026-12-13
+
+### Changed
+
+- Include a redacted failure category, such as DNS or timeout, in the existing
+  warning when Blink polling first degrades. Polling and retries behave as before.
+
 ## [2.0.2-beta.0] - 2026-12-11
 
 ### Fixed
