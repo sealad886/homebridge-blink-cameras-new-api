@@ -27,8 +27,8 @@ global logging is unnecessary for these messages.
 | --- | --- |
 | `Blink network unavailable during startup` | The 2.0.2 beta will retry discovery using the stored session. |
 | `Blink polling degraded` | The first failed status check starts a count. From 2.0.2-beta.1, the warning includes a redacted category such as `dns`, `timeout`, or `socket`. |
-| `Blink outage confirmed` | After discovery, three consecutive failed polling cycles have made Blink unavailable in Home. |
-| `Blink outage recovered` | Connectivity returned after a confirmed outage. The message includes elapsed time and the failed cycle count. |
+| `Blink outage confirmed` | Blink is unavailable in Home. Ordinary polling confirms a fault after three consecutive failures. Startup or an explicit retry can report a fault sooner. |
+| `Blink outage recovered` | The connection recovered. The message includes elapsed time and a poll failure count, which can be zero after a startup fault. |
 
 The words “recording outage start” in the polling warning mean the plugin is
 saving the time of the first failure. They say nothing about camera recording.

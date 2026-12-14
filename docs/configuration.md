@@ -262,14 +262,17 @@ Changing this delay moves the lookup without changing the times that match.
 
 Starting with **2.0.2-beta.2**, the plugin leaves Blink’s notification preference alone.
 It checks both sides of the alert timestamp within `matchToleranceSeconds`.
-For an earlier clip to end the search, it must be the only new candidate that
-could have finished before the alert, based on the clip length reported by Blink.
-The plugin uses five seconds when that length is unavailable. It requires a
-catalog requested at or after the alert and a successful download for that alert.
+An earlier clip can end the search if it is the only new candidate in that
+window that started at least one configured clip length before the alert.
+The plugin reads that setting during camera discovery and uses five seconds
+if it is unavailable. The catalog check must have started at or after the
+alert, and the download for that alert must succeed.
 
-The plugin still downloads eligible clips in capture order. If a clip ended
-early, falls outside the tolerance, or could belong to another alert, the
-plugin can keep looking until the normal retry or age limit.
+For example, with a ten-second camera setting, a clip that started twelve
+seconds before the alert can qualify under the default 15-second tolerance.
+One that started only eight seconds earlier can still download during catch-up,
+but the search may continue even if the recording ended early. The plugin
+uses the configured length for this check, without measuring the saved file.
 
 Ten retries means at most 11 attempts, subject to maximum job age and
 remote-command ownership. A notification alone cannot establish that Blink

@@ -16,9 +16,9 @@ If startup authentication or device discovery fails, cached Blink accessories
 remain in HomeKit so rooms, names, and automations are preserved, but their
 services report a fault instead of appearing healthy.
 
-After discovery, the **Blink Connection** contact sensor reports an outage
-after three consecutive failed polling cycles. Its monitor remains active while the child bridge
-runs; an open contact and fault describe unavailable Blink connectivity. A
+During ordinary status polling, the **Blink Connection** contact sensor reports
+an outage after three consecutive failures. Startup or a manual retry can
+report a fault sooner. An open contact with a fault means Blink is unavailable. A
 separate **Retry Blink Connection** switch triggers recovery using stored sign-in
 state. Repeated requests join the same recovery attempt. Both accessories retain
 their identities after recovery; no re-pairing is needed.
