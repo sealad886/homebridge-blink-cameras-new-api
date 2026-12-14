@@ -394,6 +394,22 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).core?.queue).toEqual([]);
   });
 
+  it('preserves shared catalog ambiguity when another alert downloads the first candidate', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
+    const firstClip = Date.now();
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date(firstClip + 30_000).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(150_000);
+    await f.push(f.notification('first', { created_at: new Date(firstClip + 50_000).toISOString() }));
+    await f.push(f.notification('second', { created_at: new Date(firstClip + 90_000).toISOString() }));
+    await until(() => f.events.includes('job-retrieved') || f.events.includes('acquisition-missing'));
+    await until(async () => !(await f.state()).core?.operation);
+    expect(f.events).not.toContain('job-retrieved');
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['first', 'second']);
+  });
+
   it('does not promote an ambiguous backlog as each older row is consumed', async () => {
     const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
     await jest.advanceTimersByTimeAsync(20_000);

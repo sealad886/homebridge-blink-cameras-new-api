@@ -110,7 +110,8 @@ export class NativeRecordingRuntime {
   private readonly owners = new Map<string, NativeStorageOwner>();
   private readonly devices = new Map<string, NativeRuntimeDevice>();
   private readonly matchingDevices: readonly NativeMotionDevice[];
-  private readonly catalogs = new Map<string, { catalog: NativeStorageCatalog; startedAt: number; rejected: Set<string> }>();
+  private readonly catalogs = new Map<string, { catalog: NativeStorageCatalog; startedAt: number;
+    consumedBefore: ReadonlySet<string>; rejected: Set<string> }>();
   private readonly wakes = new Map<string, { epoch: number; clipLengthMs: number; matched?: boolean; ambiguousThrough?: number }>();
   private readonly enabledSince = new Map<string, number>();
   private readonly policyEpochs = new Map<string, number>();
@@ -493,6 +494,10 @@ export class NativeRecordingRuntime {
     this.report(result === 'accepted' ? 'acquisition-queued' : `motion-job-${result}`, context);
   }
 
+  private consumedClipIds(): Set<string> {
+    return new Set([...this.state.consumed, ...this.state.downloads.map(asset => asset.identity)]);
+  }
+
   private catalogSelection(event: NativeRecordingObservation) {
     const device = [...this.devices.values()].find(item => item.binding.cameraId === event.cameraId && item.nativeStorage?.moduleId === event.moduleId);
     const cached = this.catalogs.get(event.moduleId);
@@ -508,14 +513,16 @@ export class NativeRecordingRuntime {
       if (wake?.matched && all.status === 'missing') return { status: 'found' as const, clips: [], observed: true, delayed: undefined, ambiguousThrough: undefined };
       return all;
     }
-    const consumed = new Set([...this.state.consumed, ...this.state.downloads.map(asset => asset.identity)]);
+    const consumed = this.consumedClipIds();
     const pending = all.clips.filter(clip => !consumed.has(clip.identity) && !cached.rejected.has(clip.identity));
     const observed = wake?.matched || all.clips.some(clip => !cached.rejected.has(clip.identity)
       && clip.captureTimeMs >= event.occurredAt && clip.captureTimeMs - event.occurredAt <= this.options.config.matchToleranceMs);
-    // A pre-alert catalog only proves backlog. Never claim earlier media
-    // already indexed by another wake, including media still being delivered.
+    // A pre-alert catalog only proves backlog. Count candidates as they were
+    // when the catalog arrived, so another alert cannot erase an ambiguity.
+    // Only a successful download from the current pending list can match.
     const candidates = !observed && wake && cached.startedAt >= event.occurredAt
-      ? pending.filter(clip => clip.captureTimeMs > (wake.ambiguousThrough ?? -1)
+      ? all.clips.filter(clip => !cached.consumedBefore.has(clip.identity)
+        && clip.captureTimeMs > (wake.ambiguousThrough ?? -1)
         && event.occurredAt - clip.captureTimeMs >= wake.clipLengthMs
         && event.occurredAt - clip.captureTimeMs <= this.options.config.matchToleranceMs) : [];
     const delayed = candidates.length === 1 ? candidates[0].identity : undefined;
@@ -588,7 +595,8 @@ export class NativeRecordingRuntime {
         return this.handleAcquisitionFailure(event.moduleId, request.attempt, result);
       }
       this.report('catalog-ready', this.observationContext(event, request.attempt));
-      this.catalogs.set(event.moduleId, { catalog: result.value, startedAt, rejected: new Set() });
+      this.catalogs.set(event.moduleId, { catalog: result.value, startedAt,
+        consumedBefore: this.consumedClipIds(), rejected: new Set() });
       selection = this.catalogSelection(event);
     }
     if (!allowed()) return { status: 'skipped' };

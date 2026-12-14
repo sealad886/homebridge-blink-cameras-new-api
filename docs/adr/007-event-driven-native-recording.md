@@ -208,8 +208,10 @@ use the five-second minimum in [Blink's motion clip settings](https://support.bl
 This is a conservative timing check. Early termination can shorten a recording,
 and a push carries no reliable USB clip ID.
 
-Only the event that successfully indexed the download can claim that earlier
-clip. Remember a match while draining later clips in capture order. Multiple
+Count earlier candidates against the set of clips already indexed when the
+catalog arrived. Two alerts sharing a catalog see the same candidate history
+even if one downloads a clip before the other runs. Only the event that
+successfully indexed the download can claim that earlier clip. Remember a match while draining later clips in capture order. Multiple
 plausible earlier candidates remain ambiguous after downloading the first.
 Remember the newest capture time in that group for this alert. A later catalog
 can still supply a single qualifying recording captured after the group.

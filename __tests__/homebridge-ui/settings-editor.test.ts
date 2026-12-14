@@ -408,6 +408,21 @@ it('saves HSV through a qualified per-camera override without losing other camer
   expect(editor.draft.config).not.toHaveProperty('hksvCameras');
 });
 
+it('preserves overlapping and unrelated saved rows when editing the first matching camera override', async () => {
+  const rows = [
+    { deviceIdentifier: 'camera:1', homeKitSecureVideo: false },
+    { deviceIdentifier: 'owl:1', exposeTemperature: false },
+    { deviceIdentifier: 'camera:1', disableEarlyNotification: true },
+  ];
+  const { editor, elements, homebridge } = mount({ deviceSettingOverrides: rows });
+  editor.setAccountReady(true); await tick(); await editor.draft.flush(); editor.showSection(2);
+  const toggle = elements.get('sectionFields')!.querySelectorAll('input').find(item => item.type === 'checkbox')!;
+  toggle.checked = true; toggle.handlers.change(); await editor.draft.flush();
+  expect(homebridge.updatePluginConfig).toHaveBeenLastCalledWith([expect.objectContaining({
+    deviceSettingOverrides: [{ ...rows[0], homeKitSecureVideo: true }, rows[1], rows[2]],
+  })]);
+});
+
 it('edits nested native recording bounds without creating empty camera selector rows', async () => {
   const { editor, elements } = mount({ nativeRecording: { initialDelaySeconds: 90 }, unrelated: true });
   editor.setAccountReady(true); await tick(); await editor.draft.flush(); editor.showSection(2);

@@ -33,7 +33,8 @@ const live = (overrides: Partial<BlinkLiveViewOwnership> = {}): BlinkLiveViewOwn
   phase: 'active', commandId: 707, retirementAcknowledged: false, expiresAt: Date.now() + 120_000, ...overrides,
 });
 
-function fixture(restoredLive?: BlinkLiveViewOwnership, restoredCommand?: BlinkStateCommandOwnership) {
+function fixture(restoredLive?: BlinkLiveViewOwnership, restoredCommand?: BlinkStateCommandOwnership,
+  restoredState: BlinkRemoteOperationOwnership = { liveView: restoredLive, stateCommand: restoredCommand }) {
   const messages: unknown[][] = [];
   const log = (...args: unknown[]) => { messages.push(args); };
   const api = new BlinkApi({ email: '', password: '', hardwareId: 'owned-plugin', tier: 'u001', sharedTier: 'e001',
@@ -50,7 +51,7 @@ function fixture(restoredLive?: BlinkLiveViewOwnership, restoredCommand?: BlinkS
     savedRemote.push(copy(state));
     savedLive.push(state.liveView ? copy(state.liveView) : undefined);
   });
-  const release = api.configureRemoteOperationOwnership({ restoredState: { liveView: restoredLive, stateCommand: restoredCommand }, saveState: saveLive });
+  const release = api.configureRemoteOperationOwnership({ restoredState, saveState: saveLive });
   return { api, auth: internals.auth, messages, savedLive, savedRemote, saveLive, release };
 }
 
@@ -1171,12 +1172,13 @@ describe('owned native storage SDK', () => {
     expect(fetch).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1_001);
     await expect(f.api.reconcileKnownStateCommand()).resolves.toEqual({ confirmed: true });
-    const saved = f.api.getRemoteOperationState();
+    await f.release();
+    const saved = f.savedRemote.at(-1)!;
     expect(saved.stateCommand).toBeUndefined();
     expect(saved.abandoned).toEqual([expect.objectContaining({ kind: 'early-notification', reason: 'lease-expired' })]);
-    await f.release();
-    f.api.configureRemoteOperationOwnership({ restoredState: { abandoned: saved.abandoned }, saveState: f.saveLive });
-    await expect(f.api.withNativeStorageAdmission('event', async () => 'admitted', {}, scope)).resolves.toBe('admitted');
+    const restarted = fixture(undefined, undefined, saved);
+    expect(restarted.api.getRemoteOperationState().abandoned).toEqual(saved.abandoned);
+    await expect(restarted.api.withNativeStorageAdmission('event', async () => 'admitted', {}, scope)).resolves.toBe('admitted');
     expect(fetch).not.toHaveBeenCalled();
   });
 

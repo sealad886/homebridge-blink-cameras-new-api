@@ -154,10 +154,12 @@
     function overrideRecord(key, camera) { return values(key).find(item => match(item.deviceIdentifier, camera)); }
     function changeOverride(key, camera, field, value) {
       const existing = overrideRecord(key, camera);
-      const next = values(key).filter(item => !match(item.deviceIdentifier, camera));
-      const record = { ...(existing || {}), deviceIdentifier: camera.key };
+      const next = values(key).slice();
+      const index = next.indexOf(existing);
+      const record = existing ? { ...existing } : { deviceIdentifier: camera.key };
       if (value === undefined || value === '') delete record[field]; else record[field] = value;
-      if (Object.keys(record).length > 1) next.push(record);
+      if (Object.keys(record).length > 1) next[index < 0 ? next.length : index] = record;
+      else if (index >= 0) next.splice(index, 1);
       write(key, next);
     }
     function renderCameras(parent) {
