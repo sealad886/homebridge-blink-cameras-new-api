@@ -9,8 +9,9 @@ Captured on 16 November 2026 from main source revision
 compiled in a disposable build snapshot using its locked dependencies and no
 installation lifecycle scripts. No production source or provider data was changed.
 
-The 2.0 prerelease guide reuses these illustrations of unchanged controls. They
-do not show external FFmpeg installation or qualify the changed media backend.
+The current guide uses the live-video and audio screenshot. The camera selection
+and recording setup images are historical captures with retired notification
+controls. They need new captures before appearing in the current setup guide.
 
 ## Source and scope
 
@@ -28,9 +29,9 @@ do not show external FFmpeg installation or qualify the changed media backend.
 
 | Image | Actual UI section | Illustrated controls |
 | --- | --- | --- |
-| [Camera selection](images/cameras-in-home.png) | Cameras in Home | Camera inclusion, name, Motion Detected, recording, quality and Early Notification |
+| [Camera selection](images/cameras-in-home.png) | Cameras in Home | Historical camera inclusion, naming, motion, and recording controls |
 | [Live video and audio](images/live-viewing-sound.png) | Live viewing & sound | Viewing, picture quality and listening audio |
-| [Recording setup](images/recording-setup.png) | HomeKit recording | Per-camera selection, prerequisites, Early Notification and timing disclosure |
+| [Recording setup](images/recording-setup.png) | HomeKit recording | Historical camera selection, prerequisites, and timing controls |
 
 ## Reproduce
 

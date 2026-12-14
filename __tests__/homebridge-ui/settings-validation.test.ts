@@ -11,13 +11,6 @@ const inventory = projectSettingsInventory({ networks: [{ id: 10, name: 'System'
 describe('full settings draft validation', () => {
   const validator = new SettingsValidator(() => inventory);
 
-  it('rejects every legacy setting with an actionable one-time migration requirement', () => {
-    expect(validator.validate({ revision: 1, config: { name: 'Blink', disableEarlyNotification: false } }))
-      .toMatchObject({ valid: false, errors: expect.arrayContaining([expect.objectContaining({ code: 'migration_required' })]) });
-    expect(validator.validate({ revision: 1, config: { name: 'Blink', disableEarlyNotification: 'false', earlyNotificationMode: 'on' } }))
-      .toMatchObject({ valid: false, errors: expect.arrayContaining([expect.objectContaining({ code: 'migration_required', path: '/disableEarlyNotification', message: expect.stringContaining('--apply') })]) });
-  });
-
   it('accepts six qualified recording cameras, absent/empty recording overrides and unknown fields without mutation', () => {
     const config = { name: 'Blink', deviceSettingOverrides: inventory.cameras.map(camera => ({ deviceIdentifier: camera.key, homeKitSecureVideo: true })),
       _bridge: { username: 'private-existing-value' }, futureSetting: { keep: true } };
@@ -48,40 +41,16 @@ describe('full settings draft validation', () => {
     expect(result.valid).toBe(true); expect(result.capacity?.global).toBe(6);
   });
 
-  it('preserves inherited and explicit Early Notification modes at all scopes', () => {
-    for (const earlyNotificationMode of [undefined, 'unmanaged', 'off', 'on']) {
-      const config = { name: 'Blink', ...(earlyNotificationMode === undefined ? {} : { earlyNotificationMode }),
-        syncModuleSettingOverrides: [{ syncModuleId: '20' }],
-        deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', earlyNotificationMode: 'unmanaged' }] };
-      const before = structuredClone(config);
-      expect(validator.validate({ revision: 1, config }).valid).toBe(true);
-      expect(config).toEqual(before);
-    }
-  });
-
-  it.each([
-    [{ name: 'Blink', earlyNotificationMode: 'false' }, '/earlyNotificationMode'],
-    [{ name: 'Blink', syncModuleSettingOverrides: [{ syncModuleId: ' ' }] }, '/syncModuleSettingOverrides/0/syncModuleId'],
-    [{ name: 'Blink', syncModuleSettingOverrides: [{ syncModuleId: 20 }] }, '/syncModuleSettingOverrides/0/syncModuleId'],
-    [{ name: 'Blink', syncModuleSettingOverrides: [{ syncModuleId: '20', earlyNotificationMode: 'true' }] }, '/syncModuleSettingOverrides/0/earlyNotificationMode'],
-    [{ name: 'Blink', deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', earlyNotificationMode: null }] }, '/deviceSettingOverrides/0/earlyNotificationMode'],
-    [{ name: 'Blink', syncModuleSettingOverrides: [{ syncModuleId: '20' }, { syncModuleId: '20', earlyNotificationMode: 'unmanaged' }] }, '/syncModuleSettingOverrides/1/syncModuleId'],
-  ])('rejects invalid early notification settings at their field path: %j', (config, path) => {
+  it('accepts saved notification fields as opaque values without requiring discovery or migration', () => {
+    const config = { name: 'Blink', earlyNotificationMode: 'ON', disableEarlyNotification: 'false',
+      syncModuleSettingOverrides: [{ syncModuleId: 'unavailable-module', earlyNotificationMode: 'off' }],
+      deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', earlyNotificationMode: null, disableEarlyNotification: false }] };
     const before = structuredClone(config);
-    const result = validator.validate({ revision: 1, config });
-    expect(result.valid).toBe(false);
-    expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({ path })]));
-    expect(config).toEqual(before);
-  });
-
-  it('preserves unresolved Sync Module settings as warnings, including without discovery', () => {
-    const config = { name: 'Blink', syncModuleSettingOverrides: [{ syncModuleId: 'unavailable-module', earlyNotificationMode: 'off' }] };
     for (const instance of [validator, new SettingsValidator(() => undefined)]) {
       const result = instance.validate({ revision: 1, config });
-      expect(result.valid).toBe(true);
-      expect(result.warnings).toEqual(expect.arrayContaining([
-        expect.objectContaining({ path: '/syncModuleSettingOverrides/0/syncModuleId', code: 'unresolved_selector' }),
-      ]));
+      expect(result).toMatchObject({ valid: true, errors: [] });
+      expect(result.warnings.map(warning => warning.path)).not.toContain('/syncModuleSettingOverrides/0/syncModuleId');
+      expect(config).toEqual(before);
     }
   });
 

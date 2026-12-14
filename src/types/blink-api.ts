@@ -138,6 +138,7 @@ export interface BlinkCamera {
   battery?: string;
   signals?: BlinkSignals;
   motion_detected?: boolean;
+  clip_length?: number;
   temperature?: number;
 }
 
@@ -159,6 +160,7 @@ export interface BlinkDoorbell {
   battery?: string;
   signals?: BlinkSignals;
   motion_detected?: boolean;
+  clip_length?: number;
   chime_enabled?: boolean;
 }
 
@@ -180,6 +182,7 @@ export interface BlinkOwl {
   battery?: string;
   signals?: BlinkSignals;
   motion_detected?: boolean;
+  clip_length?: number;
 }
 
 /**

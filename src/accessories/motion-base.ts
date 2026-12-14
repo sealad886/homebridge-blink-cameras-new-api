@@ -28,6 +28,7 @@ export interface MotionDevice {
   status?: string;
   serial?: string;
   thumbnail?: string;
+  clip_length?: number;
   type?: string;
 }
 
@@ -269,6 +270,8 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
   protected abstract disableMotionApi(options?: RequestOptions): Promise<void>;
 
   getNativeRecordingDelegate(): NativeRecordingDelegate | undefined { return this.nativeRecording; }
+
+  getNativeClipLengthSeconds(): number | undefined { return this.device.clip_length; }
 
   private async refreshSnapshot(value: CharacteristicValue): Promise<void> {
     if (value !== true) {

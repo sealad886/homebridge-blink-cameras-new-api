@@ -57,7 +57,6 @@ import { NativeRecordingMemoryBudget, isNativeRecordingPreparationPhase, isRecor
 import type { NativeRecordingPolicy, NativeRecordingDeliveryEvent } from './accessories/native-recording-delegate';
 import { BLINK_FIREBASE_CLIENT, BLINK_NOTIFICATION_APP_VERSION } from './blink-api/fcm-config';
 import type { NativeMotionDevice } from './blink-api/motion-events';
-import { assertCanonicalEarlyNotificationConfig } from './early-notification-config';
 import { redactDiagnosticText } from './blink-api/redaction';
 import { ExternalFfmpegSetupError, resolveExternalFfmpegPath, probeExternalFfmpeg } from './accessories/external-ffmpeg';
 import { loadPackagedProtectionWorker } from './accessories/protection-worker-artifact';
@@ -184,8 +183,6 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
   ) {
     this.Service = this.api.hap.Service;
     this.Characteristic = this.api.hap.Characteristic;
-
-    assertCanonicalEarlyNotificationConfig(this.config);
 
     // Validate configuration
     this.validateConfig();
@@ -541,9 +538,9 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
 
   private async prepareNativeRuntime(homescreen: BlinkHomescreen): Promise<void> {
     const candidates = [...homescreen.cameras.map(device => ({ kind: device.type === 'owl' ? 'owl' as const : 'camera' as const,
-      inventoryKind: 'camera' as const, map: this.cameraAccessories, device })),
-      ...homescreen.doorbells.map(device => ({ kind: 'doorbell' as const, inventoryKind: 'doorbell' as const, map: this.doorbellAccessories, device })),
-      ...homescreen.owls.map(device => ({ kind: 'owl' as const, inventoryKind: 'owl' as const, map: this.owlAccessories, device }))];
+      map: this.cameraAccessories, device })),
+      ...homescreen.doorbells.map(device => ({ kind: 'doorbell' as const, map: this.doorbellAccessories, device })),
+      ...homescreen.owls.map(device => ({ kind: 'owl' as const, map: this.owlAccessories, device }))];
     // Defer executable checks until authenticated discovery actually finds a camera.
     // An unconfigured/tokenless bridge must remain idle.
     if (candidates.length) await this.qualifyMedia();
@@ -554,8 +551,7 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     const networks = new Set(homescreen.networks.filter(network => !this.isNetworkExcluded(network) && !this.isDeviceExcluded(network)).map(network => network.id));
     const devices: NativeRuntimeDevice[] = [];
     const matchingDevices: NativeMotionDevice[] = [];
-    const associations = new Map(projectSettingsInventory(homescreen).cameras.map(device => [device.key, device.moduleAssociation]));
-    for (const { device, kind, inventoryKind, map } of candidates) {
+    for (const { device, kind, map } of candidates) {
       const modules = (homescreen.sync_modules ?? []).filter(module => module.network_id === device.network_id);
       const binding = { accountId: scope.accountId, networkId: device.network_id, providerId: device.id,
         // APK61 DeviceTarget wire values exactly match these canonical kinds.
@@ -565,12 +561,11 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
       // Exclusions limit consumers, never the identities that can make a clip ambiguous.
       if (nativeStorage) matchingDevices.push({ ...binding, ...nativeStorage });
       if (!networks.has(device.network_id) || this.isDeviceExcluded(device, kind)) continue;
-      const policy = nativeRecordingDevicePolicy(this.config, { ...device, kind,
-        moduleAssociation: associations.get(cameraKey(inventoryKind, device.id)) });
+      const policy = nativeRecordingDevicePolicy(this.config, { ...device, kind });
       const settings = { ...policy, homeKitSecureVideo: policy.homeKitSecureVideo && this.mediaAvailable };
-      devices.push({ binding, rawType: 'type' in device && typeof device.type === 'string' ? device.type : undefined,
-        settings, ...(nativeStorage ? { nativeStorage } : {}),
-      motion: () => map.get(device.id)?.triggerMotion(), recording: () => map.get(device.id)?.getNativeRecordingDelegate() });
+      devices.push({ binding, settings, ...(nativeStorage ? { nativeStorage } : {}),
+        clipLengthSeconds: () => map.get(device.id)?.getNativeClipLengthSeconds(),
+        motion: () => map.get(device.id)?.triggerMotion(), recording: () => map.get(device.id)?.getNativeRecordingDelegate() });
       if (settings.homeKitSecureVideo && modules.length !== 1) this.log.warn(`[${device.name}] Automatic native recording requires one unambiguous Sync Module.`);
     }
     // A renamed or newly discovered excluded camera can make a formerly unique
@@ -579,8 +574,8 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     // identity changes; ordering and volatile status do not replace the runtime.
     const key = JSON.stringify([scope, matchingDevices.map(device => JSON.stringify([
       device.cameraId, device.nativeName, device.networkId, device.syncModuleId,
-    ])).sort(), devices.map(({ binding, rawType, settings }) => JSON.stringify([
-      binding.cameraId, binding.nativeName, binding.networkId, rawType, settings.exposeMotionDetected, settings.homeKitSecureVideo, settings.earlyNotificationMode,
+    ])).sort(), devices.map(({ binding, settings }) => JSON.stringify([
+      binding.cameraId, binding.nativeName, binding.networkId, settings.exposeMotionDetected, settings.homeKitSecureVideo,
     ])).sort()]);
     if (this.nativeRuntimeKey === key) return;
     if (this.nativeRuntime) {

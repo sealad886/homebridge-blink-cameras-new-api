@@ -95,7 +95,7 @@ clip must exist before this plugin can offer it to Home.
   whether Blink recorded the event.
 - Compare the clip timestamp with the motion event before changing
   `matchToleranceSeconds`. The default 15-second bound excludes candidates
-  farther from the event. Verify several isolated events and adjacent recordings
+  farther before or after the alert. Verify several isolated events and adjacent recordings
   before choosing the smallest measured tolerance, and check all enabled
   cameras. Changing the initial lookup delay leaves timestamp matching unchanged.
 - A Home recording request can be rejected while no prepared clip exists. Check
@@ -213,8 +213,7 @@ node --version
 
 For stable 0.10.0, follow the [combined one-time upgrade](native-recording-config-migration.md#upgrade-from-0100).
 It handles retired media options and motion settings in one guarded replacement.
-Early Notification and legacy HSV mappings apply separately to intermediate beta
-users. Both migration script names now default to preview; an explicit `--apply`
+Intermediate beta users should also apply the legacy recording mappings. Both migration script names now default to preview; an explicit `--apply`
 is required to replace the file with a private backup. Do not assume the old
 secure-media command still writes when given only a path. Installation does not
 run the migration, even with an installer storage path. Windows uses the guide’s manual conversion.

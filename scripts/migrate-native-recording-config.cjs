@@ -8,7 +8,6 @@ const process = require('node:process');
 const { Buffer } = require('node:buffer');
 const { randomUUID } = require('node:crypto');
 const { TextDecoder } = require('node:util');
-const { migrateEarlyNotificationConfig } = require('../dist/early-notification-config.js');
 
 const { convertSecureMediaSettings } = require('./migrate-secure-media-config.cjs');
 
@@ -51,8 +50,6 @@ function convert(document) {
       if (has(previous, 'ffmpegDebug') && has(previous, 'mediaDebug')) summary.explicitChoicesPreserved++;
     }
     catch { issue('invalid-media-debug-choice'); }
-    try { next = migrateEarlyNotificationConfig(next).config; }
-    catch { issue('invalid-early-notification-choice'); }
     if (has(next, 'hksv')) issue('unverified-hksv-shape');
     if (has(next, 'exposeMotionDetected') && typeof next.exposeMotionDetected !== 'boolean') issue('invalid-motion-choice');
     if (has(next, 'enableMotionPolling')) {
@@ -197,7 +194,6 @@ function main(args) {
       + 'Both migration entrypoints preview by default and convert secure-media, motion and recording settings together.\n'
       + 'Removes retired FFmpeg/transport/talkback choices; maps ffmpegDebug to mediaDebug and AAC-ELD to Opus.\n'
       + 'Converts enableMotionPolling and verified hksvCameras selectors.\n'
-      + 'Migrates disableEarlyNotification to earlyNotificationMode at plugin, module, and camera scopes. Requires the installed dist helper.\n'
       + 'Removes obsolete hksvSource and syncModuleRecording after backup; preserves live-view feed limits.\n'
       + 'Does not contact Blink or restart Homebridge.\n');
     return 0;

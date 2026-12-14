@@ -339,55 +339,6 @@
               "description": "Offer saved Blink USB motion clips to HomeKit Secure Video for this camera. Requires native Blink motion recording, one associated Sync Module, USB local storage, and recording permission in Apple Home. Save and restart the Blink child bridge after changing this setting. Apple Home controls recording permission. This does not arm Blink or enable native camera motion.",
               "type": "boolean",
               "default": false
-            },
-            "earlyNotificationMode": {
-              "title": "Early Notification",
-              "description": "Override the inherited choice for these cameras. Force on sends Blink motion notifications while recording is in progress. Force off sends them after recording and allows one immediate saved-clip lookup once confirmed. Leave unchanged stops management and conditionally restores the original setting; manual changes in Blink are preserved. Save and restart the child bridge to apply.",
-              "type": "string",
-              "enum": [
-                "on",
-                "off",
-                "unmanaged"
-              ],
-              "enumNames": [
-                "Force on",
-                "Force off",
-                "Leave unchanged"
-              ]
-            }
-          }
-        }
-      },
-      "syncModuleSettingOverrides": {
-        "title": "Sync Module Settings",
-        "description": "Override plugin settings for cameras uniquely associated with a discovered Sync Module. Camera settings take precedence.",
-        "type": "array",
-        "items": {
-          "type": "object",
-          "required": [
-            "syncModuleId"
-          ],
-          "properties": {
-            "syncModuleId": {
-              "title": "Sync Module ID",
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
-            },
-            "earlyNotificationMode": {
-              "title": "Early Notification",
-              "description": "Override the inherited choice for these cameras. Force on sends Blink motion notifications while recording is in progress. Force off sends them after recording and allows one immediate saved-clip lookup once confirmed. Leave unchanged stops management and conditionally restores the original setting; manual changes in Blink are preserved. Save and restart the child bridge to apply.",
-              "type": "string",
-              "enum": [
-                "on",
-                "off",
-                "unmanaged"
-              ],
-              "enumNames": [
-                "Force on",
-                "Force off",
-                "Leave unchanged"
-              ]
             }
           }
         }
@@ -456,7 +407,7 @@
           },
           "matchToleranceSeconds": {
             "title": "Clip Capture Time Tolerance (seconds)",
-            "description": "Maximum difference between the Blink motion timestamp and the saved clip's capture timestamp.",
+            "description": "Maximum time between the motion alert and the start of a matching clip. An alert can arrive before or after recording. Other eligible clips are still recovered.",
             "type": "integer",
             "default": 15,
             "minimum": 0,
@@ -496,21 +447,6 @@
           }
         }
       },
-      "earlyNotificationMode": {
-        "title": "Early Notification",
-        "description": "Force on sends Blink motion notifications while recording is in progress. Force off sends them after recording and allows one immediate saved-clip lookup once confirmed. Leave unchanged stops management and conditionally restores the original setting; manual changes in Blink are preserved. Save and restart the child bridge to apply.",
-        "type": "string",
-        "enum": [
-          "on",
-          "off",
-          "unmanaged"
-        ],
-        "enumNames": [
-          "Force on",
-          "Force off",
-          "Leave unchanged"
-        ]
-      },
       "ffmpegPath": {
         "title": "FFmpeg executable",
         "description": "Install FFmpeg separately on the Homebridge host. Leave the default to find ffmpeg on the service PATH, or enter an absolute executable path. Used for live video and HomeKit recordings.",
@@ -539,7 +475,6 @@
         "excludeDevices",
         "deviceNameOverrides",
         "deviceSettingOverrides",
-        "syncModuleSettingOverrides",
         "syncModuleFeedLimits"
       ]
     },
@@ -547,7 +482,6 @@
       "type": "fieldset",
       "title": "HomeKit recording",
       "items": [
-        "earlyNotificationMode",
         "nativeRecording"
       ]
     },
