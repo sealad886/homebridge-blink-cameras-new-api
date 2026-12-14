@@ -69,11 +69,10 @@ The normal first lookup starts after 60 seconds. If the triggering clip is still
 being saved, local retries and a per-module catalog cooldown can add delay. The
 ordinary check also picks up older eligible clips from the same camera.
 
-Early Notification can affect when motion arrives relative to clip completion.
-Its **Force on**, **Force off**, and **Leave unchanged** settings manage Blink's
-preference; they do not guarantee immediate footage. Keep inherited defaults for
-first setup and use the [scheduling reference](configuration.md#clip-matching-and-scheduling)
-when investigating a measured mismatch.
+The clip can start before or after the alert. The plugin checks both directions
+within the configured timestamp tolerance. Use the
+[scheduling reference](configuration.md#clip-matching-and-scheduling) when
+investigating a measured mismatch.
 
 After preparation, the plugin offers a finite recording to Home. The hub decides
 whether to request and retain it under your permissions. Its timeline can show

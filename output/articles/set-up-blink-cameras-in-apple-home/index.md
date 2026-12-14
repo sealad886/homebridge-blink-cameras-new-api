@@ -89,11 +89,6 @@ Start in **Cameras in Home** and choose from discovered devices. A per-camera
 name override gives controls a consistent prefix; changing a name only in Home
 does not rename its other services.
 
-![Cameras in Home with synthetic camera inclusion, naming and per-camera controls](images/cameras-in-home.png)
-
-*Example devices show where to choose inclusion and names. Your discovery list
-will differ. Motion-sensor visibility and recording enablement are separate.*
-
 Click Homebridge's **Save**, then restart the Blink child bridge. Navigation keeps
 drafts; selections and connection tests do not apply them. Save or discard drafts
 before account-maintenance actions.
@@ -141,17 +136,10 @@ notifications and schedules acquisition of completed clips; it starts no idle
 recording feed or recurring storage preparation. Ordinary state polling is a
 separate setting.
 
-![HomeKit recording setup with synthetic camera choices, prerequisites and timing controls](images/recording-setup.png)
-
-*The setup panel selects cameras and explains prerequisites. Example state does
-not establish permission or playback in Apple Home.*
-
-Keep **Early Notification** at **Leave unchanged** unless you intend to manage
-Blink's preference. **Force on** and **Force off** can change when notifications
-arrive, but neither guarantees faster clip availability. The normal initial lookup
-delay is 60 seconds; queueing, catalog cooldown and missing-clip retries can add
-time. See [timing and Early Notification](../../../docs/configuration.md#early-notification-and-clip-scheduling)
-before tuning it.
+The first lookup defaults to 60 seconds after the motion alert.
+Queueing, catalog spacing, and missing-clip retries can add time.
+See the [clip matching and scheduling reference](../../../docs/configuration.md#clip-matching-and-scheduling)
+for guidance on tuning the delay and matching tolerance.
 
 ## 6. Test one fresh recording
 

@@ -2,7 +2,6 @@
 
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
-
 The redesign uses Blink motion push notifications and completed USB clips. Its
 configuration exposes motion sensors globally or per camera and enables HomeKit
 Secure Video separately for each camera. The timing and cache controls are under
@@ -37,17 +36,15 @@ Review unresolved camera aliases in the explicit preview before applying the
 migration. Package installation cannot infer aliases; the converter reports
 issues for review rather than treating installation as configuration approval.
 
-The persisted file contains only canonical values after conversion; the runtime
-and settings editor do not interpret legacy keys. Opening settings, discovering
+The converter preserves unrelated fields, including settings that the plugin
+no longer uses. Opening settings, discovering
 cameras and testing the connection do not stage or save a configuration change.
 Only a real edit stages a draft for Homebridge Save. Explicit account operations
 may save their own changes; unrelated drafts must still be saved or discarded.
 
-Run the explicit preview/apply commands before starting with legacy settings.
-Missing migration produces an actionable validation
-error rather than silently choosing a different policy. From a source checkout,
-run `npm run build` first; the installed package includes the compiled helper.
-The migration itself never contacts Blink or restarts Homebridge.
+Run the preview and apply commands below if validation reports a setting listed
+in the conversion rules. The converter runs directly from the scripts directory
+and never contacts Blink or restarts Homebridge.
 
 The guarded file converter requires POSIX ownership and file semantics. On Windows,
 use Homebridge's backup and
@@ -70,77 +67,6 @@ migration removed a legacy path, choose the external executable explicitly; do
 not replace the complete configuration with an old backup. Keep authentication,
 accessory persistence and HomeKit pairing. Restart the Blink child bridge and
 verify live video/audio plus a fresh retained Home recording after upgrading.
-
-## Intermediate beta Early Notification and journal conversion
-
-These settings were introduced after stable 0.10.0. A normal 0.10.0 upgrade has
-no Early Notification preference or HSV journal to convert. If you used an
-intermediate 1.1.0 beta, retain its journal and apply the relevant rules below.
-
-At global, Sync Module and camera scopes, `disableEarlyNotification: true`
-becomes `earlyNotificationMode: "off"`; explicit `false` becomes `"unmanaged"`.
-An absent override continues to inherit. A valid explicit new mode wins if both
-keys exist, and the legacy key is removed. Malformed values fail conversion
-without modifying the supplied file. Unknown fields and other plugins survive.
-Choosing `"on"` is a new explicit action; the migration never infers it from an
-old false value. See [Early Notification](configuration.md#early-notification-and-clip-scheduling).
-
-The private `.early-notification-ACCOUNT-TIER.json` companion journal distinguishes
-an unverified `pending` intent from a confirmed `owned` setting change. The plugin
-saves a pending original before a new setting POST and promotes it only after the
-command confirms the requested change. Pending entries never authorize automatic
-restoration. A refused write whose cleanup cannot persist therefore cannot become
-an owned change merely because someone later supplies the same value manually.
-An unchanged read may reconfirm continuity only for a previously confirmed-owned
-entry when no intervening change was observed; it cannot establish ownership of a
-new, migrated or otherwise unverified pending entry.
-A definite Live View, storage or unrelated ordinary-command admission refusal
-that started no work may retain that same prior ownership, provided no change
-callback ran and the account/writer scope is still current. Routine contention
-therefore does not turn a previously owned entry into an unverified change. A
-typed terminal failure of the initial configuration GET can retain the same
-prior ownership: that read has ended without reaching the change callback or a
-setting POST. The SDK checks account/writer authority on failure as well as
-success; a stale continuation cannot supply that proof.
-Typed request-local proof that no request was sent is treated similarly. If a
-reapply read observed the original value, an unsent or refused write cannot own a
-new change, so its pending intent is discarded. If restoration observed the
-still-owned forced value, an unsent or refused write can retain that prior
-ownership. Generic timeouts, uncertain network outcomes and authority changes do
-not supply this proof and remain pending.
-
-At the first safe account-scoped startup, journal versions 1 and 2 are migrated
-once to version 3, with an exact-byte private backup beside the journal named
-`JOURNAL.vVERSION-backup-SHA256.json`. This is separate from
-the explicit configuration conversion: that tool cannot identify and
-validate the active account journal safely. Every legacy original is preserved as
-pending because those formats do not prove whether its setting write succeeded.
-Opening settings does not perform this migration. Already-current journals are
-not rewritten just to load them.
-
-An unresolved pending entry requires manual review before that camera's preference
-can be managed again. Other cameras, push reception, recording and arm/disarm work
-remain available. Do not infer ownership from a matching current Blink value.
-To resolve an entry:
-
-1. Stop the Blink child bridge and retain a private copy of the current journal
-   and its migration backup.
-2. Identify the entry's camera confidently and choose its intended Early
-   Notification value in the Blink app. The retained `original` value is evidence
-   for that review, not proof that the plugin changed the setting.
-3. Remove only the reviewed pending entry from the current journal, preserving
-   all other entries and its private file ownership and permissions. Leave any
-   entry you cannot identify pending; never clear the journal wholesale.
-4. Restart the child bridge. An explicitly configured Force on/off policy can
-   then make a new, recorded change. Use Leave unchanged if no forcing is wanted.
-
-An older beta cannot read version 3 or interpret the new mode key. Before a
-downgrade, resolve pending entries manually, select Leave unchanged for managed
-cameras and verify confirmed-owned restoration completes. Retain the current
-journal as well as the pre-upgrade backups. Stop the child bridge before restoring
-reviewed configuration/journal backups and installing the older exact registry
-version. Package rollback alone does not convert configuration or operational
-state; do not discard unresolved originals to make a downgrade start.
 
 ## Upgrade from 0.10.0
 
@@ -197,8 +123,7 @@ needs no conversion.
   map `audio.codec: "aac-eld"` to `"opus"`.
 - Copy boolean `enableMotionPolling` to `exposeMotionDetected` only if the latter
   is absent, then remove `enableMotionPolling`.
-- Intermediate beta users must also apply the Early Notification and recording
-  mappings in this guide. Review conflicting camera aliases manually; do not
+- Intermediate beta users must also apply the recording mappings in this guide. Review conflicting camera aliases manually; do not
   guess identity or discard unresolved journal evidence.
 
 Save the converted configuration, restart the Blink child bridge and verify it.

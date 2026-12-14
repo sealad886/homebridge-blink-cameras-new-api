@@ -3,75 +3,39 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import process from 'node:process';
-import { BlinkEarlyNotificationNotConfirmedError, BlinkOperationNotStartedError, type BlinkApi, type BlinkRemoteOperationOwnership } from './blink-api/client';
-import { BlinkHttpError, isBlinkPostRefusal } from './blink-api/http';
-import { supportsEarlyNotificationControl } from './blink-api/domain-validation';
+import { BlinkOperationNotStartedError, type BlinkApi, type BlinkRemoteOperationOwnership } from './blink-api/client';
 import { FcmEventSource, type FcmEventSourceOptions } from './blink-api/fcm/source';
 import type { FcmNotification, FcmReceiverState, FcmScope, FirebaseConfig } from './blink-api/fcm/types';
 import { decodeBlinkMotionMessage, isBlinkMotionDevice, isNativeMotionDevice, type BlinkMotionDevice, type NativeMotionDevice } from './blink-api/motion-events';
-import { findNativeClips, matchNativeClip, type NativeClipEligibility } from './blink-api/native-clip-matcher';
+import { findNativeClips, type NativeClipEligibility } from './blink-api/native-clip-matcher';
 import { NativeStorageOwner, type NativeStorageCatalog, type NativeStorageScope, type NativeStorageState,
   type NativeStorageTerminal, type NativeStoredMedia } from './blink-api/native-storage';
-import { readOwnerOnlyJsonFile, readOwnerOnlyTextFile, writeOwnerOnlyJsonFile } from './blink-api/secure-json-file';
+import { readOwnerOnlyJsonFile, writeOwnerOnlyJsonFile } from './blink-api/secure-json-file';
 import { NativeRecordingCoordinator, type NativeRecordingAcquisition, type NativeRecordingAcquisitionResult,
   type NativeRecordingObservation, type NativeRecordingState } from './native-recording-coordinator';
 import type { NativeRecordingConfig, NativeRecordingDevicePolicy } from './native-recording-config';
 import type { NativeRecordingDelegate, NativeRecordingPolicy, NativeRecordingDeliveryEvent } from './accessories/native-recording-delegate';
 import { NATIVE_RECORDING_MEDIA_LIMITS, type NativeRecordingPreparationDiagnostic,
   type NativeRecordingRecovery } from './accessories/native-recording-preparation';
-import { checkRequestBudget, isRemoteOperationLeaseActive, OperationTimeoutError, REMOTE_OPERATION_LEASE_MS, withinRequestBudget, type RequestOptions } from './operation-budget';
-import type { BlinkCameraKind } from './types';
+import { isRemoteOperationLeaseActive, REMOTE_OPERATION_LEASE_MS, withinRequestBudget, type RequestOptions } from './operation-budget';
 
 export interface NativeRuntimeDevice {
   binding: BlinkMotionDevice;
-  /** Provider model identity, separate from the camera/owl endpoint family. */
-  rawType?: string;
   nativeStorage?: { moduleId: string; syncModuleId: number };
   settings: NativeRecordingDevicePolicy;
+  /** From normal discovery. Never query a camera to interpret a push. */
+  clipLengthSeconds?(): number | undefined;
   motion(): void;
   recording(): NativeRecordingDelegate | undefined;
 }
 type RuntimeClient = Pick<BlinkApi, 'getCachedIdentity' | 'registerMotionNotificationKey' | 'createNativeStorageTransport'
   | 'withNativeStorageAdmission' | 'setNativeStorageOwner' | 'configureRemoteOperationOwnership' | 'reconcileKnownStateCommand'
-  | 'reconcileKnownLiveViews' | 'getRemoteOperationState' | 'setDeviceEarlyNotification' | 'retryRemoteOperationPersistence'>;
-interface EarlyNotificationOriginal {
-  kind: BlinkCameraKind;
-  networkId: number;
-  deviceId: number;
-  rawType: string;
-  original: boolean;
-  ownership: 'pending' | 'owned';
-}
-interface EarlyNotificationOriginals {
-  version: 3;
-  scope: { accountId: number; tier: string };
-  devices: EarlyNotificationOriginal[];
-}
+  | 'reconcileKnownLiveViews' | 'getRemoteOperationState' | 'retryRemoteOperationPersistence'>;
 export interface NativeRecordingLogContext {
   camera?: string; flow?: string; attempt?: number;
   clipEligibility?: NativeClipEligibility;
   preparation?: NativeRecordingPreparationDiagnostic; recovery?: NativeRecordingRecovery;
 }
-const preferenceFailure = (error: unknown): string => {
-  if (error instanceof BlinkEarlyNotificationNotConfirmedError) return 'readback-unconfirmed';
-  if (error instanceof OperationTimeoutError) return 'timeout';
-  if (error instanceof BlinkOperationNotStartedError) {
-    return ['storage-pending', 'liveview-pending', 'state-command-pending', 'ownership-unavailable', 'invalid-native-route'].includes(error.reason)
-      ? `not-started-${error.reason}` : 'not-started';
-  }
-  if (error instanceof BlinkHttpError) {
-    if (error.failure === 'network') return 'network';
-    if (error.failure === 'response') return 'invalid-response';
-    return Number.isInteger(error.status) && error.status >= 100 && error.status <= 599 ? `http-${error.status}` : 'http';
-  }
-  return 'unexpected';
-};
-
-const isUnsentPreferenceHttp = (error: unknown): error is BlinkHttpError => error instanceof BlinkHttpError
-  && error.failure === 'network' && (error as BlinkHttpError & { dispatched?: boolean }).dispatched === false;
-const isUnacceptedPreferencePost = (error: unknown): boolean => isBlinkPostRefusal(error)
-  || (isUnsentPreferenceHttp(error) && error.method === 'POST');
-
 interface DownloadedAsset {
   logFlow?: string;
   reference: string; bytes: number; sha256: string; identity: string; capturedAt: string;
@@ -118,6 +82,11 @@ export interface NativeRecordingRuntimeOptions {
   eventSourceFactory?: (options: FcmEventSourceOptions) => Pick<FcmEventSource, 'setDemand' | 'reconnect' | 'stop'>;
 }
 
+// Use the configured clip length as a conservative guard against a previous
+// clip being visible while the new one is still being recorded. If discovery
+// omits it, fall back to the shortest configurable Blink motion clip.
+const clipLengthMs = (seconds?: number): number =>
+  typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 5 && seconds <= 60 ? seconds * 1_000 : 5_000;
 const MIN_MODULE_REFUSAL_BACKOFF_MS = 60_000;
 const MAX_STATE_BYTES = 4 * 1024 * 1024;
 const MAX_PERSISTED_DOWNLOADS = 1_024;
@@ -125,15 +94,12 @@ const MAX_CONSUMED_CLIPS = 2_048;
 const MAX_DELIVERY_RECEIPTS = 2_048;
 /** Serialize actual file replacement across runtime generations, including late writes. */
 const stateFileWrites = new Map<string, Promise<void>>();
-const pendingEarlyNotificationDiscards = new Map<string, Set<string>>();
 // Exact names promoted/temporarily written by BlinkApi.downloadNativeMedia().
 const CACHE_UUID = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 const CACHE_ARTIFACT = new RegExp(`^(?:native-${CACHE_UUID}\\.mp4|\\.native-${CACHE_UUID}\\.partial)$`);
 const clone = <T>(value: T): T => globalThis.structuredClone(value);
 const bindingKey = (binding: BlinkMotionDevice): string => JSON.stringify([binding.providerId, binding.target, binding.networkId]);
 const observationKey = (event: NativeRecordingObservation): string => JSON.stringify([event.moduleId, event.cameraId, event.eventId]);
-const settingKey = (device: Pick<EarlyNotificationOriginal, 'kind' | 'networkId' | 'deviceId'>): string =>
-  JSON.stringify([device.kind, device.networkId, device.deviceId]);
 
 /** Account composition: one writer, one FIFO, per-module protocol owners, no idle catalogs. */
 export class NativeRecordingRuntime {
@@ -145,10 +111,8 @@ export class NativeRecordingRuntime {
   private readonly devices = new Map<string, NativeRuntimeDevice>();
   private readonly matchingDevices: readonly NativeMotionDevice[];
   private readonly catalogs = new Map<string, { catalog: NativeStorageCatalog; startedAt: number; rejected: Set<string> }>();
-  private readonly epochs = new Map<string, number>();
+  private readonly wakes = new Map<string, { epoch: number; clipLengthMs: number; matched?: boolean; ambiguous?: boolean }>();
   private readonly enabledSince = new Map<string, number>();
-  private readonly earlyNotificationOffSince = new Map<string, number>();
-  private earlyNotificationOriginals?: EarlyNotificationOriginals;
   private readonly policyEpochs = new Map<string, number>();
   private readonly policyChanges = new Set<Promise<void>>();
   private writes: Promise<void> = Promise.resolve();
@@ -162,7 +126,6 @@ export class NativeRecordingRuntime {
   private stopping?: Promise<void>;
   private recovery?: Promise<void>;
   private persistenceRecovery?: Promise<void>;
-  private preferences?: Promise<void>;
   private cacheBytes = 0;
   private readonly unclaimedClips = new Map<string, NativeStoredMedia>();
   private readonly pendingClipIndexes = new Map<string, DownloadedAsset>();
@@ -173,7 +136,6 @@ export class NativeRecordingRuntime {
   private cachePath: string;
   get cacheDirectory(): string { return this.cachePath; }
   private readonly statePath: string;
-  private readonly earlyNotificationPath: string;
 
   private constructor(private readonly options: NativeRecordingRuntimeOptions) {
     if (!Number.isSafeInteger(options.scope.accountId) || options.scope.accountId <= 0 || !Number.isSafeInteger(options.scope.clientId)
@@ -181,8 +143,6 @@ export class NativeRecordingRuntime {
     this.directory = path.join(options.storagePath, '.blink-native-recording', `${options.scope.accountId}-${options.scope.clientId}-${options.scope.tier}`);
     this.cachePath = path.join(this.directory, 'downloads');
     this.statePath = path.join(this.directory, 'state.json');
-    // Originals belong to the account, not the replaceable authenticated client.
-    this.earlyNotificationPath = path.join(path.dirname(this.directory), `.early-notification-${options.scope.accountId}-${options.scope.tier}.json`);
     if (!Array.isArray(options.matchingDevices) || options.matchingDevices.length > 1000
       || options.matchingDevices.some(device => !isNativeMotionDevice(device) || device.accountId !== options.scope.accountId
         || device.moduleId !== `${device.networkId}:${device.syncModuleId}`)) throw new Error('Invalid native matching inventory');
@@ -204,15 +164,11 @@ export class NativeRecordingRuntime {
   }
 
   private async initialize(): Promise<void> {
-    await withinRequestBudget(Promise.all([
-      stateFileWrites.get(this.statePath) ?? Promise.resolve(),
-      (stateFileWrites.get(this.earlyNotificationPath) ?? Promise.resolve()).catch(() => undefined),
-    ]), { deadline: Date.now() + REMOTE_OPERATION_LEASE_MS });
+    await withinRequestBudget(stateFileWrites.get(this.statePath) ?? Promise.resolve(), { deadline: Date.now() + REMOTE_OPERATION_LEASE_MS });
     await this.privateDirectory(path.join(this.options.storagePath, '.blink-native-recording'));
     await this.privateDirectory(this.directory);
     await this.privateDirectory(this.cacheDirectory);
     this.cachePath = await fs.realpath(this.cacheDirectory);
-    await this.loadEarlyNotificationOriginals();
     await this.assertPriorScopesSettled();
     try {
       this.state = await this.readState();
@@ -264,7 +220,7 @@ export class NativeRecordingRuntime {
       restoredState: this.state.core, initialDelayMs: this.options.config.initialDelayMs,
       retryIntervalMs: this.options.config.retryIntervalMs, maxRetries: this.options.config.maxRetries,
       maxQueuedJobs: this.options.config.maxQueuedJobs, maxJobAgeMs: this.options.config.maxJobAgeMs,
-      earliestAcquisitionAt: (event, fallbackAt) => this.earliest(event, fallbackAt),
+      earliestAcquisitionAt: event => this.earliest(event),
       acquire: async (request, signal) => {
         const context = this.observationContext(request.observation, request.attempt);
         this.report('acquisition-attempt', context);
@@ -280,7 +236,7 @@ export class NativeRecordingRuntime {
       },
       onJobFinished: result => {
         const key = observationKey(result.observation);
-        this.epochs.delete(key);
+        this.wakes.delete(key);
         this.report(`job-${result.outcome}`, this.observationContext(result.observation, result.attempts));
       },
     });
@@ -318,7 +274,6 @@ export class NativeRecordingRuntime {
     }
     await this.source.setDemand({ motionAccessory: [...this.devices.values()].some(device => device.settings.exposeMotionDetected),
       hsv: [...this.devices.values()].some(device => device.settings.homeKitSecureVideo) });
-    this.startPreferenceReconciliation();
   }
 
   private reconcileKnownOperations(): Promise<void> {
@@ -348,192 +303,6 @@ export class NativeRecordingRuntime {
     }
   }
 
-  private preferenceWorkAllowed(): boolean { return !this.stopped && !this.failed && this.currentScope(); }
-
-  private startPreferenceReconciliation(): void {
-    if (!this.preferenceWorkAllowed()) return;
-    this.preferences ??= this.reconcileEarlyNotification().catch(error => this.report(`early-notification-${preferenceFailure(error)}-faulted`))
-      .finally(() => { this.preferences = undefined; });
-  }
-
-  private async loadEarlyNotificationOriginals(): Promise<void> {
-    let found = false;
-    try {
-      const stat = await fs.lstat(this.earlyNotificationPath), uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-      found = true;
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_STATE_BYTES
-        || (uid !== undefined && (stat.uid !== uid || (stat.mode & 0o777) !== 0o600))) throw new Error('Unsafe Early Notification originals');
-      const originalText = await readOwnerOnlyTextFile(this.earlyNotificationPath);
-      const state = JSON.parse(originalText) as EarlyNotificationOriginals;
-      if (!state || ![1, 2, 3].includes(state.version) || state.scope?.accountId !== this.options.scope.accountId || state.scope?.tier !== this.options.scope.tier
-        || !Array.isArray(state.devices) || state.devices.length > 1000
-        || state.devices.some(device => !device || !['camera', 'owl', 'doorbell'].includes(device.kind)
-          || !Number.isSafeInteger(device.networkId) || device.networkId <= 0 || !Number.isSafeInteger(device.deviceId) || device.deviceId <= 0
-          || !supportsEarlyNotificationControl(device.rawType) || typeof device.original !== 'boolean' || (Number(state.version) === 1 && device.original !== true)
-          || (Number(state.version) === 3 && !['pending', 'owned'].includes(device.ownership)))
-        || new Set(state.devices.map(settingKey)).size !== state.devices.length) throw new Error('Invalid Early Notification originals');
-      if (Number(state.version) !== 3) {
-        const backup = `${this.earlyNotificationPath}.v${state.version}-backup-${createHash('sha256').update(originalText).digest('hex')}.json`;
-        const converted: EarlyNotificationOriginals = { ...state, version: 3,
-          devices: state.devices.map(device => ({ ...device, ownership: 'pending' })) };
-        await withinRequestBudget(this.writeStateFile(converted, this.earlyNotificationPath, async () => {
-          try { await fs.copyFile(this.earlyNotificationPath, backup, constants.COPYFILE_EXCL); }
-          catch (error) { if ((error as { code?: string }).code !== 'EEXIST') throw error; }
-          const saved = await fs.lstat(backup);
-          if (!saved.isFile() || saved.isSymbolicLink() || saved.size !== stat.size
-            || (uid !== undefined && (saved.uid !== uid || (saved.mode & 0o777) !== 0o600))
-            || await readOwnerOnlyTextFile(backup) !== originalText) throw new Error('Early Notification backup verification failed');
-          const current = await fs.lstat(this.earlyNotificationPath);
-          if (current.dev !== stat.dev || current.ino !== stat.ino || current.size !== stat.size
-            || current.mtimeMs !== stat.mtimeMs || current.ctimeMs !== stat.ctimeMs) throw new Error('Early Notification originals changed during migration');
-          const handle = await fs.open(backup, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
-          try { await handle.sync(); } finally { await handle.close(); }
-        }), { deadline: Date.now() + REMOTE_OPERATION_LEASE_MS });
-        this.earlyNotificationOriginals = converted;
-        this.report('early-notification-journal-migrated');
-      } else this.earlyNotificationOriginals = state;
-    } catch (error) {
-      if (!found && (error as { code?: string }).code === 'ENOENT') {
-        this.earlyNotificationOriginals = { version: 3, scope: { accountId: this.options.scope.accountId, tier: this.options.scope.tier }, devices: [] };
-      } else this.report('early-notification-state-faulted');
-    }
-  }
-
-  private async saveEarlyNotificationOriginals(devices: EarlyNotificationOriginal[]): Promise<void> {
-    if (!this.earlyNotificationOriginals || !this.preferenceWorkAllowed()) throw new Error('Early Notification originals unavailable');
-    const next = { ...this.earlyNotificationOriginals, devices };
-    await withinRequestBudget(this.writeStateFile(next, this.earlyNotificationPath), { deadline: Date.now() + REMOTE_OPERATION_LEASE_MS });
-    if (!this.preferenceWorkAllowed()) throw new Error('Early Notification ownership changed');
-    this.earlyNotificationOriginals = next;
-  }
-
-  private async flushEarlyNotificationDiscards(): Promise<void> {
-    const pending = pendingEarlyNotificationDiscards.get(this.earlyNotificationPath);
-    if (!pending?.size || !this.earlyNotificationOriginals) return;
-    const removing = new Set(pending);
-    await this.saveEarlyNotificationOriginals(this.earlyNotificationOriginals.devices.filter(row =>
-      row.ownership === 'owned' || !removing.has(settingKey(row))));
-    for (const key of removing) pending.delete(key);
-    if (!pending.size) pendingEarlyNotificationDiscards.delete(this.earlyNotificationPath);
-  }
-
-  private async discardEarlyNotificationOriginal(key: string): Promise<void> {
-    let pending = pendingEarlyNotificationDiscards.get(this.earlyNotificationPath);
-    if (!pending) pendingEarlyNotificationDiscards.set(this.earlyNotificationPath, pending = new Set());
-    pending.add(key);
-    await this.flushEarlyNotificationDiscards();
-  }
-
-  private async retainUnchangedPreferenceOwnership(original: EarlyNotificationOriginal | undefined, error: unknown,
-    beforeChangeCurrent: boolean | undefined, deadline: number): Promise<void> {
-    if (original?.ownership !== 'owned' || !this.preferenceWorkAllowed()
-      || (beforeChangeCurrent !== undefined && beforeChangeCurrent !== !original.original)) return;
-    const untouched = beforeChangeCurrent === undefined;
-    const busy = error instanceof BlinkOperationNotStartedError && error.dispatched === false
-      && ['liveview-pending', 'storage-pending', 'state-command-pending'].includes(error.reason);
-    const readFailed = error instanceof BlinkHttpError && error.method === 'GET'
-      && ['http', 'network', 'response'].includes(error.failure);
-    if (!isUnacceptedPreferencePost(error) && !(untouched && (busy || readFailed))) return;
-    checkRequestBudget({ deadline });
-    await this.saveEarlyNotificationOriginals(this.earlyNotificationOriginals!.devices.map(row =>
-      row.ownership === 'pending' && settingKey(row) === settingKey(original) && row.original === original.original
-        ? { ...row, ownership: 'owned' } : row));
-  }
-
-  /** Startup/configuration/operator retry only: never a per-motion preflight. */
-  private async reconcileEarlyNotification(): Promise<void> {
-    if (!this.earlyNotificationOriginals || !this.preferenceWorkAllowed()) return;
-    try { await this.flushEarlyNotificationDiscards(); }
-    catch { this.report('early-notification-originals-cleanup-faulted'); return; }
-    const remote = this.options.client.getRemoteOperationState();
-    if (remote.persistenceFailed || remote.liveView || remote.stateCommand || remote.storage.length) return;
-    const desired = new Map<string, { device: NativeRuntimeDevice; identity: Omit<EarlyNotificationOriginal, 'original' | 'ownership'> }>();
-    for (const device of this.devices.values()) {
-      if (device.settings.earlyNotificationMode !== 'on' && device.settings.earlyNotificationMode !== 'off') continue;
-      const kind = device.binding.target;
-      if (!['camera', 'owl', 'doorbell'].includes(kind) || !supportsEarlyNotificationControl(device.rawType)) {
-        this.report('early-notification-unsupported', { camera: device.binding.nativeName }); continue;
-      }
-      const identity = { kind: kind as BlinkCameraKind, networkId: device.binding.networkId, deviceId: device.binding.providerId, rawType: device.rawType! };
-      desired.set(settingKey(identity), { device, identity });
-    }
-    // Removed/excluded consumers still leave a durable original to restore.
-    for (const original of [...this.earlyNotificationOriginals.devices]) {
-      const selected = desired.get(settingKey(original));
-      const camera = [...this.devices.values()].find(device => device.binding.target === original.kind
-        && device.binding.providerId === original.deviceId && device.binding.networkId === original.networkId)?.binding.nativeName;
-      if (original.ownership === 'pending') { this.report('early-notification-pending-recovery-required', { camera }); continue; }
-      if (selected && (selected.device.settings.earlyNotificationMode === 'on') !== original.original) continue;
-      if (!this.preferenceWorkAllowed()) return;
-      const deadline = Date.now() + REMOTE_OPERATION_LEASE_MS;
-      let beforeChangeCurrent: boolean | undefined;
-      try {
-        await this.saveEarlyNotificationOriginals(this.earlyNotificationOriginals.devices.map(row =>
-          settingKey(row) === settingKey(original) ? { ...row, ownership: 'pending' } : row));
-        const result = await this.options.client.setDeviceEarlyNotification(original.kind, original.networkId, original.deviceId,
-          original.rawType, original.original, { expectedCurrent: !original.original, deadline,
-            beforeChange: async current => { beforeChangeCurrent = current; } });
-        if (result.supported && result.current === original.original) {
-          await this.discardEarlyNotificationOriginal(settingKey(original));
-          this.report('early-notification-restored', { camera });
-        } else this.report('early-notification-pending-recovery-required', { camera });
-      } catch (error) {
-        await this.retainUnchangedPreferenceOwnership(original, error, beforeChangeCurrent, deadline)
-          .catch(() => this.report('early-notification-originals-revalidation-faulted', { camera }));
-        this.report(`early-notification-restore-${preferenceFailure(error)}-faulted`, { camera });
-      }
-    }
-    for (const [key, { device, identity }] of desired) {
-      if (!this.preferenceWorkAllowed()) return;
-      const enabled = device.settings.earlyNotificationMode === 'on';
-      const prior = this.earlyNotificationOriginals.devices.find(row => settingKey(row) === key);
-      if (prior && (prior.ownership === 'pending' || prior.original === enabled)) continue;
-      const binding = bindingKey(device.binding), previouslyOffSince = this.earlyNotificationOffSince.get(binding);
-      this.earlyNotificationOffSince.delete(binding);
-      const deadline = Date.now() + REMOTE_OPERATION_LEASE_MS;
-      let savedOriginal = false;
-      let beforeChangeCurrent: boolean | undefined;
-      try {
-        if (prior) await this.saveEarlyNotificationOriginals(this.earlyNotificationOriginals.devices.map(row =>
-          settingKey(row) === key ? { ...row, ownership: 'pending' } : row));
-        checkRequestBudget({ deadline });
-        const result = await this.options.client.setDeviceEarlyNotification(identity.kind, identity.networkId, identity.deviceId, identity.rawType, enabled, {
-          deadline,
-          beforeChange: async current => {
-            beforeChangeCurrent = current;
-            if (!this.preferenceWorkAllowed() || current === enabled) throw new Error('Early Notification ownership changed');
-            if (!prior) await this.saveEarlyNotificationOriginals([...this.earlyNotificationOriginals!.devices,
-              { ...identity, original: current, ownership: 'pending' }]);
-            savedOriginal = true;
-            if (!this.preferenceWorkAllowed()) throw new Error('Early Notification ownership changed');
-          },
-        });
-        checkRequestBudget({ deadline });
-        // A refused POST reconciled by GET does not own another actor's change.
-        if (savedOriginal && !result.changed) {
-          await this.discardEarlyNotificationOriginal(key);
-        }
-        if (result.supported && result.compatible && result.current === enabled && this.preferenceWorkAllowed()) {
-          if (result.changed === true || (prior?.ownership === 'owned' && result.changed === false && beforeChangeCurrent === undefined)) {
-            await this.saveEarlyNotificationOriginals(this.earlyNotificationOriginals!.devices.map(row =>
-              settingKey(row) === key ? { ...row, ownership: 'owned' } : row));
-          }
-          checkRequestBudget({ deadline });
-          if (!enabled) this.earlyNotificationOffSince.set(binding, result.changed || beforeChangeCurrent === true ? Date.now() : previouslyOffSince ?? Date.now());
-          this.report(enabled ? 'early-notification-confirmed-on' : 'early-notification-confirmed-off', { camera: device.binding.nativeName });
-        } else this.report('early-notification-unsupported', { camera: device.binding.nativeName });
-      } catch (error) {
-        await this.retainUnchangedPreferenceOwnership(prior, error, beforeChangeCurrent, deadline)
-          .catch(() => this.report('early-notification-originals-revalidation-faulted', { camera: device.binding.nativeName }));
-        if (savedOriginal && isUnacceptedPreferencePost(error)) {
-          await this.discardEarlyNotificationOriginal(key)
-            .catch(() => this.report('early-notification-originals-cleanup-faulted', { camera: device.binding.nativeName }));
-        }
-        this.report(`early-notification-${preferenceFailure(error)}-faulted`, { camera: device.binding.nativeName });
-      }
-    }
-  }
-
   /** Explicit operator retry; ordinary status recovery keeps its current subscription. */
   async retryConnection(): Promise<void> {
     if (this.stopped) throw new Error('Native runtime stopped');
@@ -547,7 +316,6 @@ export class NativeRecordingRuntime {
     if (this.active && [...this.devices.values()].some(device => device.settings.exposeMotionDetected || device.settings.homeKitSecureVideo)) {
       await this.source.reconnect();
     }
-    this.startPreferenceReconciliation();
   }
 
   private async recoverPersistence(): Promise<void> {
@@ -668,7 +436,7 @@ export class NativeRecordingRuntime {
       const deadline = Date.now() + REMOTE_OPERATION_LEASE_MS;
       try {
         await withinRequestBudget((async () => {
-          const results = await Promise.allSettled([this.source?.stop(), this.recovery, this.persistenceRecovery, this.preferences,
+          const results = await Promise.allSettled([this.source?.stop(), this.recovery, this.persistenceRecovery,
             ...[...this.devices.values()].map(device => device.recording()?.invalidateDelivery()), ...this.policyChanges]);
           results.push(...await Promise.allSettled([this.core?.stop()]));
           await this.delivery;
@@ -718,19 +486,14 @@ export class NativeRecordingRuntime {
     if (!recording || !device.nativeStorage) return;
     const observation = { ...decoded.observation, moduleId: device.nativeStorage.moduleId };
     const key = observationKey(observation);
-    const previousEpoch = this.epochs.get(key);
-    if (previousEpoch === undefined) this.epochs.set(key, recording.policy.epoch);
-    const confirmedOffSince = this.earlyNotificationOffSince.get(bindingKey(device.binding));
-    const initialDelayMs = device.settings.earlyNotificationMode === 'off' && confirmedOffSince !== undefined && observation.occurredAt >= confirmedOffSince
-      ? 0 : this.options.config.initialDelayMs;
-    const fallbackAt = observation.occurredAt + this.options.config.initialDelayMs;
-    const result = await this.core.observe(observation, this.core.cameraGeneration(observation.moduleId, observation.cameraId),
-      { initialDelayMs, ...(initialDelayMs === 0 && fallbackAt > Date.now() ? { fallbackAt } : {}) });
-    if (result !== 'accepted' && previousEpoch === undefined) this.epochs.delete(key);
+    const alreadyQueued = this.wakes.has(key);
+    if (!alreadyQueued) this.wakes.set(key, { epoch: recording.policy.epoch, clipLengthMs: clipLengthMs(device.clipLengthSeconds?.()) });
+    const result = await this.core.observe(observation, this.core.cameraGeneration(observation.moduleId, observation.cameraId));
+    if (result !== 'accepted' && !alreadyQueued) this.wakes.delete(key);
     this.report(result === 'accepted' ? 'acquisition-queued' : `motion-job-${result}`, context);
   }
 
-  private catalogSelection(event: NativeRecordingObservation, fallbackAt?: number) {
+  private catalogSelection(event: NativeRecordingObservation) {
     const device = [...this.devices.values()].find(item => item.binding.cameraId === event.cameraId && item.nativeStorage?.moduleId === event.moduleId);
     const cached = this.catalogs.get(event.moduleId);
     const enabledAt = this.enabledSince.get(event.cameraId);
@@ -740,26 +503,25 @@ export class NativeRecordingRuntime {
     const options = { catalog: cached.catalog, camera, scope: camera, devices: this.matchingDevices };
     const all = findNativeClips({ ...options,
       notBefore: Math.max(0, enabledAt, now - this.options.config.maxJobAgeMs), notAfter: now });
-    if (all.status !== 'found') return all;
-    const consumed = new Set([...this.state.consumed, ...this.state.downloads.map(asset => asset.identity)]);
-    const clips = all.clips.filter(clip => !cached.rejected.has(clip.identity));
-    const pending = clips.filter(clip => !consumed.has(clip.identity));
-    if (fallbackAt !== undefined && cached.startedAt < fallbackAt) {
-      // Only an exact match at the head of the camera backlog can skip the
-      // ordinary wait for a fresh catalog.
-      const exact = matchNativeClip({ ...options, occurredAt: event.occurredAt, toleranceMs: 0 });
-      const eligible = exact.status === 'matched' && pending[0]?.identity === exact.identity ? pending.slice(0, 1) : [];
-      return { status: 'found' as const, clips: eligible,
-        observed: exact.status === 'matched' && clips.some(clip => clip.identity === exact.identity),
-        refreshAt: pending.length > eligible.length ? fallbackAt : undefined };
+    const wake = this.wakes.get(observationKey(event));
+    if (all.status !== 'found') {
+      if (wake?.matched && all.status === 'missing') return { status: 'found' as const, clips: [], observed: true, delayed: undefined, ambiguous: false };
+      return all;
     }
-    // Older clips are eligible backlog but do not complete this wake's search.
-    const observed = clips.some(clip => clip.captureTimeMs >= event.occurredAt
-      && clip.captureTimeMs - event.occurredAt <= this.options.config.matchToleranceMs);
-    return { status: 'found' as const, clips: pending, observed, refreshAt: undefined };
+    const consumed = new Set([...this.state.consumed, ...this.state.downloads.map(asset => asset.identity)]);
+    const pending = all.clips.filter(clip => !consumed.has(clip.identity) && !cached.rejected.has(clip.identity));
+    const observed = wake?.matched || all.clips.some(clip => !cached.rejected.has(clip.identity)
+      && clip.captureTimeMs >= event.occurredAt && clip.captureTimeMs - event.occurredAt <= this.options.config.matchToleranceMs);
+    // A pre-alert catalog only proves backlog. Never claim earlier media
+    // already indexed by another wake, including media still being delivered.
+    const candidates = !observed && wake && !wake.ambiguous && cached.startedAt >= event.occurredAt
+      ? pending.filter(clip => event.occurredAt - clip.captureTimeMs >= wake.clipLengthMs
+        && event.occurredAt - clip.captureTimeMs <= this.options.config.matchToleranceMs) : [];
+    const delayed = candidates.length === 1 ? candidates[0].identity : undefined;
+    return { status: 'found' as const, clips: pending, observed, delayed, ambiguous: candidates.length > 1 };
   }
 
-  private earliest(event: NativeRecordingObservation, fallbackAt?: number): number {
+  private earliest(event: NativeRecordingObservation): number {
     if (!this.active || this.failed) return Date.now() + 1000;
     const remote = this.options.client.getRemoteOperationState();
     if ((remote.liveView && isRemoteOperationLeaseActive(remote.liveView.expiresAt))
@@ -768,15 +530,17 @@ export class NativeRecordingRuntime {
     if ((this.state.refusedUntil[event.moduleId] ?? 0) > Date.now()) return this.state.refusedUntil[event.moduleId];
     const device = [...this.devices.values()].find(item => item.binding.cameraId === event.cameraId && item.nativeStorage?.moduleId === event.moduleId);
     if (!device?.recording()?.policy.allowed || !this.hasDownloadCapacity()) return Date.now() + 1000;
-    const selection = this.catalogSelection(event, fallbackAt);
-    if (selection?.status === 'found' && (selection.clips.length || (selection.observed && selection.refreshAt === undefined))) return Date.now();
+    const selection = this.catalogSelection(event);
+    if (selection?.status === 'found' && (selection.clips.length || selection.observed)) return Date.now();
     return Math.max(Date.now(), (this.state.catalogStartedAt[event.moduleId] ?? 0) + this.options.config.catalogRefreshMs);
   }
 
   private async acquire(request: NativeRecordingAcquisition, signal: globalThis.AbortSignal): Promise<NativeRecordingAcquisitionResult> {
     const event = request.observation;
     const device = [...this.devices.values()].find(item => item.binding.cameraId === event.cameraId && item.nativeStorage?.moduleId === event.moduleId);
-    const owner = this.owners.get(event.moduleId), policyEpoch = this.epochs.get(observationKey(event));
+    const owner = this.owners.get(event.moduleId), wake = this.wakes.get(observationKey(event));
+    if (!device || !owner || !wake) return { status: 'skipped' };
+    const policyEpoch = wake.epoch;
     // A storage fault aborts execution without revoking the camera's permission period.
     const permitted = () => this.active && !this.stopped && this.currentScope()
       && !!device?.recording()?.policy.allowed && device.recording()!.policy.epoch === policyEpoch
@@ -787,12 +551,12 @@ export class NativeRecordingRuntime {
       if (!notDispatched) return { status: 'unresolved' };
       return { status: permitted() ? 'deferred' : 'skipped' };
     };
-    if (!device || !owner || policyEpoch === undefined || !permitted()) return { status: 'skipped' };
+    if (!permitted()) return { status: 'skipped' };
     if (this.failed) return { status: 'deferred' };
     if (!allowed()) return { status: 'skipped' };
     const context = { accountId: device.binding.accountId, networkId: device.binding.networkId, syncModuleId: device.nativeStorage!.syncModuleId };
-    let selection = this.catalogSelection(event, request.fallbackAt);
-    if (selection?.status !== 'found' || (!selection.clips.length && (!selection.observed || selection.refreshAt !== undefined))) {
+    let selection = this.catalogSelection(event);
+    if (selection?.status !== 'found' || (!selection.clips.length && !selection.observed)) {
       const priorCatalogStart = this.state.catalogStartedAt[event.moduleId];
       const startedAt = Date.now();
       try { await this.commit(next => { next.catalogStartedAt[event.moduleId] = startedAt; }); }
@@ -823,7 +587,7 @@ export class NativeRecordingRuntime {
       }
       this.report('catalog-ready', this.observationContext(event, request.attempt));
       this.catalogs.set(event.moduleId, { catalog: result.value, startedAt, rejected: new Set() });
-      selection = this.catalogSelection(event, request.fallbackAt);
+      selection = this.catalogSelection(event);
     }
     if (!allowed()) return { status: 'skipped' };
     if (!selection) return { status: 'missing' };
@@ -833,16 +597,18 @@ export class NativeRecordingRuntime {
       return { status: 'missing' };
     }
     if (selection.status !== 'found') { this.report(`clip-${selection.status}`, this.observationContext(event, request.attempt)); return { status: 'skipped' }; }
+    // Draining a backlog must never turn two plausible recordings into
+    // a single candidate by elimination on the next pass through the FIFO.
+    if (selection.ambiguous) wake.ambiguous = true;
     const [match, nextClip] = selection.clips;
     const afterClip: NativeRecordingAcquisitionResult = nextClip ? { status: 'continue', eligibleAt: Date.now() }
-      : selection.refreshAt !== undefined ? { status: 'continue', eligibleAt: selection.refreshAt }
       : selection.observed ? { status: 'retrieved' } : { status: 'missing' };
-    if (!match) return selection.observed && selection.refreshAt === undefined ? { status: 'retrieved' } : { status: 'missing' };
+    if (!match) return afterClip;
     if (!this.hasDownloadCapacity()) return { status: 'deferred' };
     const logContext = this.observationContext(event, request.attempt);
     const rejectClip = (invalidRoute = false): NativeRecordingAcquisitionResult => {
-      if (invalidRoute || afterClip.status !== 'retrieved') this.catalogs.get(event.moduleId)?.rejected.add(match.identity);
-      return afterClip.status === 'retrieved' ? { status: 'skipped' } : afterClip;
+      if (invalidRoute || wake.matched || afterClip.status !== 'retrieved') this.catalogs.get(event.moduleId)?.rejected.add(match.identity);
+      return afterClip.status === 'retrieved' && !wake.matched ? { status: 'skipped' } : afterClip;
     };
     let download: ReturnType<NativeStorageOwner['downloadClip']>;
     try {
@@ -869,11 +635,14 @@ export class NativeRecordingRuntime {
     this.pendingClipIndexes.set(asset.reference, asset);
     await this.commit(next => this.indexClip(next, asset));
     this.pendingClipIndexes.delete(asset.reference);
+    // Only the wake that durably indexed a fresh candidate can claim it.
+    // Keep that proof while other cameras or later backlog clips take a turn.
+    if (selection.delayed === asset.identity) wake.matched = true;
     this.cacheBytes += asset.bytes;
     this.report('downloaded', this.observationContext(event, request.attempt));
     if (!allowed()) await this.removeOwnedAsset(asset);
     else this.pumpDelivery();
-    return afterClip;
+    return wake.matched && !nextClip ? { status: 'retrieved' } : afterClip;
   }
 
   private indexClip(state: NativeRecordingRuntimeState, asset: DownloadedAsset): void {
@@ -1186,11 +955,10 @@ export class NativeRecordingRuntime {
     return write;
   }
 
-  private writeStateFile(next: NativeRecordingRuntimeState | EarlyNotificationOriginals, filename = this.statePath, beforeWrite?: () => Promise<void>): Promise<void> {
+  private writeStateFile(next: NativeRecordingRuntimeState): Promise<void> {
+    const filename = this.statePath;
     const previous = stateFileWrites.get(filename) ?? Promise.resolve();
     const write = previous.catch(() => undefined).then(async () => {
-      if (this.writerReleased) throw new Error('Native recording writer was released');
-      await beforeWrite?.();
       if (this.writerReleased) throw new Error('Native recording writer was released');
       await writeOwnerOnlyJsonFile(filename, next);
     });

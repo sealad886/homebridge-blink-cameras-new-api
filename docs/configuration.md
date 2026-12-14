@@ -112,13 +112,11 @@ Add a platform entry to your Homebridge `config.json`:
 | `pollInterval` | No | `60` | Seconds between Blink status/settings refreshes (min 15); independent of saved-clip lookup retries |
 | `motionTimeout` | No | `30` | Seconds motion stays active |
 | `exposeMotionDetected` | No | `true` | Publish motion sensors from Blink push events; per-camera overrides apply |
-| `earlyNotificationMode` | No | `unmanaged` | `on`, `off` or `unmanaged`: force Early Notification on/off or leave unchanged; module and camera overrides apply |
 | `nativeRecording` | No | See below | Bounded timing, matching and local storage policy for optional HomeKit recording |
 | `exposeTemperature` | No | `false` | Expose reported temperature for supported traditional cameras; see [camera temperature](#camera-temperature) |
 | `enableStreaming` | No | `true` | Enable HomeKit live streaming using externally installed FFmpeg |
 | `ffmpegPath` | No | `ffmpeg` | External FFmpeg executable name from the Homebridge service PATH or an absolute path. Applies to live viewing and HomeKit recording; see [requirements](streaming.md#packaged-codec-requirements). |
 | `syncModuleFeedLimits` | No | `[]` | Optional live-view `{ syncModuleId, maxFeeds }` entries for actual discovered modules; positive whole numbers, bounded by associated included cameras. Omit an entry to use its discovered default. These do not govern native clip acquisition. |
-| `syncModuleSettingOverrides` | No | `[]` | Optional `{ syncModuleId, earlyNotificationMode }` entries; omit the mode to inherit the plugin setting |
 | `mediaDebug` | No | `false` | Enable bounded, redacted streaming diagnostics; packet/NAL traces are omitted |
 | `maxStreams` | No | `1` | Max concurrent HomeKit streams per camera |
 | `enableAudio` | No | `true` | Allow camera audio for live viewing and HSV; Home recording-audio permission must also allow it |
@@ -131,7 +129,7 @@ Add a platform entry to your Homebridge `config.json`:
 | `persistSnapshotCache` | No | `false` | Keep the last snapshot indefinitely and expose a per-camera `Refresh Snapshot` switch in Home |
 | `excludeDevices` | No | - | Camera identities to hide; new editor selections use qualified type/ID values |
 | `deviceNameOverrides` | No | - | Array of `{ deviceIdentifier, customName }` entries for custom HomeKit display names (legacy `deviceNames` is still accepted) |
-| `deviceSettingOverrides` | No | - | Per-device `motionTimeout`, `inputQuality`, `exposeTemperature`, `exposeMotionDetected`, `homeKitSecureVideo` and `earlyNotificationMode`; see below and [input quality](streaming.md#input-and-output-quality) |
+| `deviceSettingOverrides` | No | - | Per-device `motionTimeout`, `inputQuality`, `exposeTemperature`, `exposeMotionDetected`, and `homeKitSecureVideo`. See below and [input quality](streaming.md#input-and-output-quality) |
 
 For an existing configuration, follow the [secure media migration](streaming.md#upgrade-configuration)
 before restarting; retired CLI, raw capture (`debugStreamPath`, even when blank)
@@ -260,71 +258,20 @@ its case-sensitive ASCII-alphanumeric compacted form, as observed in USB catalog
 Overlapping raw/compacted names across any discovered cameras in the same
 account/network/Sync Module are rejected, including cameras excluded from HSV.
 Display aliases, partial names and invented URL filenames are not camera identity.
-The first attempt normally occurs after 60 seconds. Ten retries means at most
-11 ordinary attempts, subject to maximum job age and remote-command ownership.
-Early Notification management can add one opportunistic early attempt.
+The first lookup uses `initialDelaySeconds`, which defaults to 60 seconds.
+The plugin checks both sides of the alert timestamp within `matchToleranceSeconds`.
+For an earlier clip to end the search, it must be the only new candidate that
+could have finished before the alert, based on the clip length reported by Blink.
+The plugin uses five seconds when that length is unavailable. It requires a
+catalog requested at or after the alert and a successful download for that alert.
 
-### Early Notification and clip scheduling
+The plugin still downloads eligible clips in capture order. If a clip ended
+early, falls outside the tolerance, or could belong to another alert, the
+plugin can keep looking until the normal retry or age limit.
 
-Choose **Force on**, **Force off**, or **Leave unchanged**. The JSON setting
-`earlyNotificationMode` accepts `on`, `off`, or `unmanaged` respectively.
-Force on enables Blink's [Early Notification](https://support.blinkforhome.com/en_US/using-your-system/understanding-motion-detection),
-so motion may arrive while recording is still in progress. Force off delays
-notification until after recording; once confirmed off, new motion may make one
-immediate clip lookup. Force on, unsupported cameras, unconfirmed changes and
-older events use the normal `initialDelaySeconds`.
-
-The most specific explicit camera, uniquely associated Sync Module, then global
-mode wins. Omit an override to inherit. **Leave unchanged** explicitly masks an
-inherited force mode and ends plugin management for that camera.
-
-```json
-{
-  "earlyNotificationMode": "on",
-  "syncModuleSettingOverrides": [
-    { "syncModuleId": "100", "earlyNotificationMode": "unmanaged" }
-  ],
-  "deviceSettingOverrides": [
-    { "deviceIdentifier": "camera:123", "earlyNotificationMode": "off" }
-  ]
-}
-```
-
-Before changing a camera, the plugin durably saves its original Boolean value.
-Ending management restores that value only if Blink still has the plugin-applied
-value. Manual changes are preserved. Switching force direction first reconciles
-the saved original. Ordinary restarts keep management and its receipt; stopping
-Homebridge does not toggle settings. Already-correct cameras need no change or
-restoration record. Save and restart the child bridge to apply policy changes.
-
-A completed preference command may take a short time to appear in Blink's config
-metadata. Confirmation uses at most five reads, 500 ms apart, within the existing
-request deadline. This never repeats the setting POST. A conflict is accepted
-only when a fresh read confirms the desired compatible value. A newly captured
-original is not retained as plugin ownership when another actor supplied that
-value. Existing originals and uncertain command outcomes remain protected.
-Unconfirmed settings retain ordinary clip delay; warnings identify the camera
-and a bounded failure category without including provider payloads or credentials.
-
-The explicit configuration converter maps old `disableEarlyNotification: true`
-to `off`, explicit `false` to `unmanaged`, and missing overrides to inheritance,
-then removes the legacy keys. Explicit canonical choices win. The conversion
-backs up original bytes before replacement and is a no-op once complete; runtime
-and settings code accept canonical values only. Opening the editor or testing
-connections does not migrate, stage or save config. See [configuration migration](native-recording-config-migration.md)
-for preview, apply and rollback instructions.
-
-Immediate eligibility keeps the same FIFO, missing-clip retries, command admission
-and module catalog cooldown. A notification does not identify a USB clip or prove
-that camera-to-module transfer has completed. Download and replay still require a
-matching catalog entry; no setting checks are added to each motion event. The
-opportunistic early attempt requires an exact provider-timestamp match at the
-head of the camera's queue. Otherwise, the job waits until its ordinary initial-delay time before using the
-configured matching tolerance and availability retries. That fallback requires a
-catalog prepared at or after the ordinary eligibility time, subject to module
-cooldown. A clip captured at or after the alert, within the configured tolerance,
-can satisfy its ordinary lookup. The check also recovers older eligible clips
-while keeping the bounded lookup open for a clip from the new motion.
+Ten retries means at most 11 attempts, subject to maximum job age and
+remote-command ownership. A notification alone cannot establish that Blink
+saved a clip. The plugin waits for the catalog to list an eligible recording.
 
 ### Recoverable media and temporary storage
 
@@ -355,17 +302,17 @@ in iCloud; verify actual saved playback during setup.
 
 | `nativeRecording` field | Default | Allowed values / meaning |
 | --- | --- | --- |
-| `initialDelaySeconds` | `60` | Integer 0–3600; initial motion-to-acquisition delay, also the fallback delay for confirmed Early Notification management |
+| `initialDelaySeconds` | `60` | Integer 0–3600; Delay from the alert to the first lookup |
 | `retryIntervalSeconds` | `5` | Integer 1–300; local missing-clip retry delay |
-| `maxRetries` | `10` | Integer 0–100. Retries after the first ordinary attempt. Set to zero to disable reoffers after an unrequested timeout. |
-| `matchToleranceSeconds` | `15` | Integer 0–300. How far past the alert an ordinary lookup can find its triggering clip. |
+| `maxRetries` | `10` | Integer 0–100. Retries after the first attempt. Set to zero to disable reoffers after an unrequested timeout. |
+| `matchToleranceSeconds` | `15` | Integer 0–300. Maximum timestamp difference between a matching clip and the alert. |
 | `catalogRefreshSeconds` | `60` | Integer 0–3600. Minimum spacing between routine catalog preparations for one Sync Module. Use 0 to remove routine spacing. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Expires jobs and limits the age of clips eligible for catch-up. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |
 
-The 15-second matching tolerance is a conservative starting bound, not a measured
-maximum for every Blink camera or Early Notification mode. A tested installation
+The 15-second matching tolerance is a conservative starting point. Clip and
+alert timestamps can differ by more on some cameras. A tested installation
 had confirmed clip/notification differences of 18–19 seconds, beyond this default.
 If acquisition repeatedly reports no matching clip, compare several isolated
 motion events with their actual playable Blink clips before adjusting it. This

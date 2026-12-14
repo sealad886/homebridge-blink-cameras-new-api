@@ -1,5 +1,5 @@
-import { isBlinkCommandBusy, isBlinkVideoQuality, requireRemoteId, supportsEarlyNotificationControl, validateCameraTemperature,
-  validateEarlyNotificationState, validateHomescreen, validateVideoQualityState } from './domain-validation';
+import { isBlinkCommandBusy, isBlinkVideoQuality, requireRemoteId, validateCameraTemperature,
+  validateHomescreen, validateVideoQualityState } from './domain-validation';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
@@ -72,24 +72,6 @@ export interface BlinkCaptureResult extends BlinkCommandResponse {
   thumbnail?: string;
 }
 
-export interface BlinkEarlyNotificationState {
-  supported: boolean;
-  compatible?: boolean;
-  current?: boolean;
-  changed: boolean;
-}
-
-export class BlinkEarlyNotificationNotConfirmedError extends Error {
-  constructor() { super('Blink Early Notification was not confirmed after the command.'); this.name = 'BlinkEarlyNotificationNotConfirmedError'; }
-}
-
-export interface BlinkEarlyNotificationOptions extends RequestOptions {
-  /** Persist the original value before the owned mutation can be dispatched. */
-  beforeChange?: (current: boolean) => Promise<void>;
-  /** A restoration must leave a subsequently changed vendor value alone. */
-  expectedCurrent?: boolean;
-}
-
 interface ConflictResolution<T> { resolved: boolean; value?: T }
 
 interface AuthMetadataReceipt<T> { value: T; current(): void }
@@ -143,6 +125,7 @@ export interface BlinkStateCommandOwnership {
   accountId: number;
   networkId: number;
   deviceId?: number;
+  // Retired Early Notification commands can remain in older journals.
   kind: 'arm' | 'disarm' | 'motion' | 'capture' | 'quality' | 'early-notification';
   phase: 'starting' | 'accepted' | 'unresolved';
   commandId?: number;
@@ -241,7 +224,7 @@ export class BlinkApi {
 
   /** Serialize remote capture and mutations, including command completion. */
   private queueStateCommand<T>(
-    label: 'Motion' | 'Network' | 'Capture' | 'Quality' | 'EarlyNotification' | 'NativeStorage' | 'LiveView' | 'Retirement' | 'CommandUpdate',
+    label: 'Motion' | 'Network' | 'Capture' | 'Quality' | 'NativeStorage' | 'LiveView' | 'Retirement' | 'CommandUpdate',
     send: (options: CommandRequestOptions) => Promise<T>,
     retryDelays: number[],
     conflictResolution?: (options: RequestOptions) => Promise<ConflictResolution<T>>,
@@ -671,7 +654,7 @@ export class BlinkApi {
     return generation === this.writerGeneration && revision === this.stateCommandRevision;
   }
 
-  private async ownedStateCommand(kind: BlinkStateCommandOwnership['kind'], accountId: number, networkId: number,
+  private async ownedStateCommand(kind: Exclude<BlinkStateCommandOwnership['kind'], 'early-notification'>, accountId: number, networkId: number,
     deviceId: number | undefined, send: (beforeDispatch: () => void) => Promise<BlinkCommandResponse>, options: CommandRequestOptions): Promise<BlinkCommandResponse> {
     options.beforeDispatch();
     const intent: BlinkStateCommandOwnership = { reservationId: randomUUID(), accountId, networkId, kind,
@@ -1567,55 +1550,6 @@ export class BlinkApi {
   async getDeviceVideoQuality(type: BlinkCameraKind, networkId: number, deviceId: number,
     options: RequestOptions = {}): Promise<BlinkVideoQualityState> {
     return validateVideoQualityState(await this.getDeviceConfig(type, networkId, deviceId, options), type);
-  }
-
-  private async readDeviceEarlyNotification(type: BlinkCameraKind, networkId: number, deviceId: number,
-    rawType: unknown, options: RequestOptions): Promise<BlinkEarlyNotificationState> {
-    if (!supportsEarlyNotificationControl(rawType)) return { supported: false, changed: false };
-    const observed = validateEarlyNotificationState(await this.getDeviceConfig(type, networkId, deviceId, options), type);
-    return { supported: observed.compatible, compatible: observed.compatible, changed: false,
-      ...(observed.compatible ? { current: observed.current } : {}) };
-  }
-
-  /** Read fresh vendor state in the same account queue as mutations. */
-  async getDeviceEarlyNotification(type: BlinkCameraKind, networkId: number, deviceId: number,
-    rawType: unknown, options: RequestOptions = {}): Promise<BlinkEarlyNotificationState> {
-    requireRemoteId(networkId); requireRemoteId(deviceId);
-    this.deviceConfigPath(type, 1, networkId, deviceId);
-    return this.queueStateCommand('EarlyNotification', execution =>
-      this.readDeviceEarlyNotification(type, networkId, deviceId, rawType, execution), [], undefined, options);
-  }
-
-  /** One owned config mutation; a durable original can be committed before its POST. */
-  async setDeviceEarlyNotification(type: BlinkCameraKind, networkId: number, deviceId: number,
-    rawType: unknown, enabled: boolean, options: BlinkEarlyNotificationOptions = {}): Promise<BlinkEarlyNotificationState> {
-    requireRemoteId(networkId); requireRemoteId(deviceId);
-    this.deviceConfigPath(type, 1, networkId, deviceId);
-    if (typeof enabled !== 'boolean' || (options.expectedCurrent !== undefined && typeof options.expectedCurrent !== 'boolean')) {
-      throw new Error('Invalid Blink Early Notification setting.');
-    }
-    const { beforeChange, expectedCurrent, ...requestOptions } = options;
-    return this.queueStateCommand('EarlyNotification', async execution => {
-      const current = await this.readDeviceEarlyNotification(type, networkId, deviceId, rawType, execution);
-      if (!current.supported || typeof current.current !== 'boolean' || current.current === enabled
-        || (expectedCurrent !== undefined && current.current !== expectedCurrent)) return current;
-      await beforeChange?.(current.current);
-      const accountId = await withinRequestBudget(this.ensureAccountId(), execution);
-      checkRequestBudget(execution);
-      await this.ownedStateCommand('early-notification', accountId, networkId, deviceId,
-        beforeDispatch => this.sharedHttp.post<BlinkCommandResponse>(this.deviceConfigPath(type, accountId, networkId, deviceId),
-          { early_notification: enabled }, [409], { ...execution, retry: false, beforeDispatch }), execution);
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const observed = await this.readDeviceEarlyNotification(type, networkId, deviceId, rawType, execution);
-        if (!observed.supported) throw new BlinkEarlyNotificationNotConfirmedError();
-        if (observed.current === enabled) return { ...observed, changed: true };
-        if (attempt < 4) await budgetedDelay(500, execution);
-      }
-      throw new BlinkEarlyNotificationNotConfirmedError();
-    }, [], async execution => {
-      const observed = await this.readDeviceEarlyNotification(type, networkId, deviceId, rawType, execution);
-      return { resolved: observed.supported && observed.current === enabled, value: observed };
-    }, requestOptions);
   }
 
   /** Auto preserves vendor state. Explicit capture quality changes also affect Blink recordings. */

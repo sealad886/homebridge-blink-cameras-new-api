@@ -23,10 +23,8 @@ function fixture(config: Record<string, unknown>) {
 }
 
 it.each([
-  [{ earlyNotificationMode: 'ON' }, '/earlyNotificationMode', /lowercase/],
-  [{ disableEarlyNotification: 'false' }, '/disableEarlyNotification', /one-time configuration migration/],
-  [{ deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', disableEarlyNotification: 'false', extension: 'kept' }] }, '/deviceSettingOverrides/0/disableEarlyNotification', /one-time configuration migration/],
-  [{ syncModuleSettingOverrides: { syncModuleId: '10', extension: 'kept' } }, '/syncModuleSettingOverrides', /arrays of objects/],
+  [{ deviceSettingOverrides: { deviceIdentifier: 'camera:1', extension: 'kept' } }, '/deviceSettingOverrides', /JSON array of objects/],
+  [{ deviceSettingOverrides: [null] }, '/deviceSettingOverrides/0', /JSON array of objects/],
 ] as const)('provides a field-specific JSON Config repair path for malformed saved choices (%j)', async (config, path, guidance) => {
   const { nodes, blocks, homebridge, context, load } = fixture(config);
   const original = structuredClone(blocks);
@@ -41,23 +39,9 @@ it.each([
   expect(blocks).toEqual(original);
 });
 
-it.each([
-  { disableEarlyNotification: true },
-  { earlyNotificationMode: 'off', disableEarlyNotification: true },
-])('requires persisted migration instead of interpreting valid legacy values on opening: %j', async config => {
-  const { nodes, blocks, homebridge, context, load } = fixture(config);
-  const original = structuredClone(blocks);
-  await load();
-  expect(nodes.get('settingsRepairField')!.textContent).toContain('/disableEarlyNotification');
-  expect(nodes.get('settingsRepairGuidance')!.textContent).toContain('--apply');
-  expect(context.window.BlinkSettingsUI.mount).not.toHaveBeenCalled();
-  expect(homebridge.updatePluginConfig).not.toHaveBeenCalled();
-  expect(homebridge.savePluginConfig).not.toHaveBeenCalled();
-  expect(blocks).toEqual(original);
-});
-
-it('mounts canonical saved values without staging or saving and keeps authentication recovery reachable without inventory', async () => {
-  const { blocks, homebridge, context, load } = fixture({ earlyNotificationMode: 'off',
+it('opens with retired notification values and keeps authentication recovery reachable without inventory', async () => {
+  const { blocks, homebridge, context, load } = fixture({ earlyNotificationMode: 'ON', disableEarlyNotification: 'false',
+    syncModuleSettingOverrides: { syncModuleId: '10', extension: 'kept' },
     syncModuleFeedLimits: [{ syncModuleId: '20', maxFeeds: 1 }] });
   const original = structuredClone(blocks);
   await load();

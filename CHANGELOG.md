@@ -7,6 +7,20 @@ not current installation instructions. The [release guide](docs/RELEASE.md)
 owns current promotion requirements; the [hardening ledger](docs/plans/security-hardening.md)
 owns subsequent acceptance and finding dispositions.
 
+## [Unreleased]
+
+### Fixed
+
+- Stop repeated Sync Module catalog requests after downloading a matching
+  recording that started before a delayed motion alert. Separate alerts can
+  still find later clips, and missing clips retain their bounded retries.
+
+### Changed
+
+- Match recordings using clip and alert timestamps with the same scheduling
+  rules for every camera. Removed the plugin controls for Blink's notification
+  timing.
+
 ## [2.0.2-beta.1] - 2026-12-13
 
 ### Changed

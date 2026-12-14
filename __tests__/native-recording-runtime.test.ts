@@ -7,7 +7,7 @@ import process from 'node:process';
 import { setImmediate as realImmediate } from 'node:timers/promises';
 import { HDSProtocolError, HDSProtocolSpecificErrorReason } from 'hap-nodejs';
 import type { CameraRecordingConfiguration } from 'homebridge';
-import { BlinkApi, BlinkEarlyNotificationNotConfirmedError, BlinkOperationNotStartedError, type BlinkEarlyNotificationState, type BlinkRemoteOperationOwnership } from '../src/blink-api/client';
+import { BlinkApi, BlinkOperationNotStartedError, type BlinkRemoteOperationOwnership } from '../src/blink-api/client';
 import type { BlinkAuth } from '../src/blink-api/auth';
 import { BLINK_FIREBASE_CLIENT } from '../src/blink-api/fcm-config';
 import { BlinkHttpError } from '../src/blink-api/http';
@@ -70,9 +70,8 @@ describe('native recording runtime composition', () => {
 
   async function setup(overrides: { config?: NativeRecordingConfigInput; exposure?: boolean; hsv?: boolean;
     prepare?: typeof prepareNativeRecording; storagePath?: string; nativeStorage?: boolean; secondCamera?: boolean;
-    nativeName?: string; cornerNativeName?: string;
+    nativeName?: string; cornerNativeName?: string; clipLengthSeconds?: number;
     start?: boolean; report?: NativeRecordingRuntimeOptions['report'];
-    earlyNotification?: boolean; earlyNotificationMode?: 'on' | 'off' | 'unmanaged'; rawType?: string; earlyCurrent?: boolean; earlyCompatible?: boolean; earlyFailure?: 'before-write' | 'after-write';
     matchingDevices?: readonly NativeMotionDevice[]; eventSourceFactory?: NativeRecordingRuntimeOptions['eventSourceFactory'] } = {}) {
     let runtime: NativeRecordingRuntime | undefined, source!: FcmEventSourceOptions;
     let remoteSave!: (state: BlinkRemoteOperationOwnership) => Promise<void>;
@@ -117,10 +116,6 @@ describe('native recording runtime composition', () => {
     };
     const setDemand = jest.fn().mockResolvedValue(undefined), reconnectSource = jest.fn().mockResolvedValue(undefined), stopSource = jest.fn().mockResolvedValue(undefined);
     const releaseOwnership = jest.fn().mockResolvedValue(undefined);
-    const earlyProvider = { current: overrides.earlyCurrent ?? true, compatible: overrides.earlyCompatible ?? true,
-      failure: overrides.earlyFailure as 'before-write' | 'after-write' | undefined };
-    const settingWrites: boolean[] = [];
-    const settingReceipts: Array<{ devices: unknown[] }> = [];
     const client = {
       getCachedIdentity: jest.fn(() => ({ ...scope, sharedTier: 'u001' })),
       getRemoteOperationState: jest.fn<ReturnType<BlinkApi['getRemoteOperationState']>, []>()
@@ -137,27 +132,15 @@ describe('native recording runtime composition', () => {
       retryRemoteOperationPersistence: jest.fn().mockResolvedValue(undefined),
       reconcileKnownStateCommand: jest.fn().mockResolvedValue({ confirmed: true }),
       reconcileKnownLiveViews: jest.fn().mockResolvedValue([]),
-      setDeviceEarlyNotification: jest.fn<ReturnType<BlinkApi['setDeviceEarlyNotification']>, Parameters<BlinkApi['setDeviceEarlyNotification']>>()
-        .mockImplementation(async (_kind, _network, _id, _rawType, enabled, options = {}) => {
-          if (earlyProvider.failure === 'before-write') throw new Error('Offline setting read');
-          const current: BlinkEarlyNotificationState = { supported: earlyProvider.compatible, compatible: earlyProvider.compatible,
-            current: earlyProvider.current, changed: false };
-          if (!current.supported || current.current === enabled || (options.expectedCurrent !== undefined && current.current !== options.expectedCurrent)) return current;
-          await options.beforeChange?.(earlyProvider.current);
-          settingReceipts.push(JSON.parse(await fs.readFile(path.join(overrides.storagePath ?? root,
-            '.blink-native-recording', '.early-notification-10-u000.json'), 'utf8')));
-          settingWrites.push(enabled); earlyProvider.current = enabled;
-          if (earlyProvider.failure === 'after-write') throw new Error('Lost setting readback');
-          return { ...current, current: enabled, changed: true };
-        }),
+      setDeviceEarlyNotification: jest.fn(),
     };
     const devices: NativeRecordingRuntimeOptions['devices'] = [{ binding: { accountId: 10, networkId: 20, providerId: 40, target: 'camera', cameraId: 'camera:40', nativeName: overrides.nativeName ?? 'Entry native name' },
-        rawType: overrides.rawType ?? 'catalina',
         ...(overrides.nativeStorage === false ? {} : { nativeStorage: { moduleId: '20:30', syncModuleId: 30 } }),
-        settings: { exposeMotionDetected: overrides.exposure ?? true, homeKitSecureVideo: overrides.hsv ?? true, earlyNotificationMode: overrides.earlyNotificationMode ?? (overrides.earlyNotification ? 'off' : 'unmanaged') },
+        clipLengthSeconds: () => overrides.clipLengthSeconds,
+        settings: { exposeMotionDetected: overrides.exposure ?? true, homeKitSecureVideo: overrides.hsv ?? true },
         motion: publicMotion, recording: () => delegate }, ...(cornerDelegate ? [{
         binding: { accountId: 10, networkId: 20, providerId: 41, target: 'camera', cameraId: 'camera:41', nativeName: overrides.cornerNativeName ?? 'Corner native name' },
-        nativeStorage: { moduleId: '20:30', syncModuleId: 30 }, settings: { exposeMotionDetected: true, homeKitSecureVideo: true, earlyNotificationMode: 'unmanaged' as const },
+        nativeStorage: { moduleId: '20:30', syncModuleId: 30 }, settings: { exposeMotionDetected: true, homeKitSecureVideo: true },
         motion: jest.fn(), recording: () => cornerDelegate,
       }] : [])];
     const options: NativeRecordingRuntimeOptions = { client: client as unknown as BlinkApi, scope, storagePath: overrides.storagePath ?? root,
@@ -165,21 +148,8 @@ describe('native recording runtime composition', () => {
       devices, matchingDevices: overrides.matchingDevices ?? devices.flatMap(device => device.nativeStorage ? [{ ...device.binding, ...device.nativeStorage }] : []),
       eventSourceFactory: input => { source = input; return overrides.eventSourceFactory?.(input) ?? { setDemand, reconnect: reconnectSource, stop: stopSource }; },
     };
-    const originalsPath = path.join(overrides.storagePath ?? root, '.blink-native-recording', '.early-notification-10-u000.json');
-    const startAndSettlePreferences = async (value: NativeRecordingRuntime, devices: NativeRecordingRuntimeOptions['devices']) => {
-      const originals = await fs.readFile(originalsPath, 'utf8').then(text => JSON.parse(text).devices.length).catch(error => {
-        if (error.code === 'ENOENT') return 0;
-        throw error;
-      });
-      const since = events.length;
-      await value.start();
-      if (events.includes('early-notification-state-faulted')) return;
-      if (originals || devices.some(device => device.settings.earlyNotificationMode !== 'unmanaged')) {
-        await until(() => events.slice(since).some(event => /^early-notification-(?:confirmed-(?:on|off)|unsupported|.*faulted|restored|pending-recovery-required)$/.test(event)));
-      }
-    };
     runtime = await NativeRecordingRuntime.create(options); runtimes.push(runtime);
-    if (overrides.start !== false) await startAndSettlePreferences(runtime, options.devices);
+    if (overrides.start !== false) await runtime.start();
     const notification = (id = 'motion-1', values: Record<string, string> = {}): FcmNotification => ({
       persistentMessageId: id, scope, receivedAt: Date.now(), activatedAt: Date.now(),
       data: { category: 'motion', event_type: 'cam2sm_motion', camera: '40', target: 'camera', network: '20',
@@ -188,11 +158,10 @@ describe('native recording runtime composition', () => {
     const push = (message = notification()) => source.onNotification(message, new globalThis.AbortController().signal);
     const rebind = async (next: Partial<NativeRecordingRuntimeOptions> = {}) => {
       runtime = await NativeRecordingRuntime.create({ ...options, ...next }); runtimes.push(runtime);
-      await startAndSettlePreferences(runtime, next.devices ?? options.devices); return runtime;
+      await runtime.start(); return runtime;
     };
     return { runtimeOptions: options, reports, runtime, delegate, prepare, transport, client, source, setDemand, reconnectSource, stopSource, events, publicMotion, readyMotion,
-      media, notification, push, state, remoteSave, cornerReady, releaseOwnership, rebind, devices, earlyProvider, settingWrites, settingReceipts,
-      originalsPath };
+      media, notification, push, state, remoteSave, cornerReady, releaseOwnership, rebind, devices };
   }
 
   it('collects a camera backlog, serializes that camera, and overlaps HomeKit feeds across cameras', async () => {
@@ -322,6 +291,169 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
   });
 
+  it('finishes the 70-second delayed push with one catalog, one download and no further searches', async () => {
+    jest.setSystemTime(new Date('2026-12-14T16:45:31Z'));
+    const f = await setup({ clipLengthSeconds: 60, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90, retryIntervalSeconds: 3 } });
+    await jest.advanceTimersByTimeAsync(70_000);
+    await f.push(f.notification('delayed', { created_at: '2026-12-14T16:46:41Z', video: '0' }));
+    await until(() => f.events.includes('job-retrieved') && f.delegate.snapshot().state === 'ready');
+    expect((await f.state()).core?.queue).toEqual([]);
+    // Wait for the real receipt write (including directory sync) before
+    // jumping the fake clock past the entire provider request budget.
+    const writes = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile');
+    try {
+      await acknowledgeClip(f.delegate);
+      await until(async () => (await f.state()).downloads.length === 0);
+      await Promise.all(writes.mock.results.map(result => result.value));
+    } finally { writes.mockRestore(); }
+    await jest.advanceTimersByTimeAsync(11 * 60_000);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    expect(f.events).not.toContain('acquisition-missing');
+    expect(f.events).not.toContain('job-exhausted');
+  });
+
+  it.each([[5_000, 5], [15_000, 15], [90_000, 90]])(
+    'matches an eligible clip %i ms before the alert at the %i second tolerance boundary', async (lead, tolerance) => {
+      const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: tolerance } });
+      await jest.advanceTimersByTimeAsync(lead);
+      await f.push();
+      await until(() => f.events.includes('job-retrieved'));
+      expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+      expect((await f.state()).core?.queue).toEqual([]);
+    });
+
+  it.each([[4_999, 90], [70_000, undefined], [90_001, 90], [5_000, 0]] as const)(
+    'keeps a %i ms lead as catch-up at tolerance %j and waits for the current clip', async (lead, tolerance) => {
+      const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: tolerance } });
+      await jest.advanceTimersByTimeAsync(lead);
+      const wakeAt = Date.now();
+      await f.push();
+      await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+      expect((await f.state()).core?.queue).toHaveLength(1);
+      expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+      f.media.push({ ...f.media[0], id: 102, created_at: new Date(wakeAt).toISOString(),
+        media: f.media[0].media.replace('/request/101/', '/request/102/') });
+      await jest.advanceTimersByTimeAsync(60_001);
+      await until(() => f.events.includes('job-retrieved'));
+      expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+      expect((await f.state()).core?.queue).toEqual([]);
+    });
+
+  it('keeps searching after a second motion even while the first delayed clip is still listed', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90, retryIntervalSeconds: 3 } });
+    await jest.advanceTimersByTimeAsync(70_000);
+    await f.push(f.notification('first'));
+    await until(() => f.events.includes('job-retrieved') && f.delegate.snapshot().state === 'ready');
+    await acknowledgeClip(f.delegate);
+    await until(async () => (await f.state()).downloads.length === 0);
+    await jest.advanceTimersByTimeAsync(3_000);
+    await f.push(f.notification('second'));
+    await jest.advanceTimersByTimeAsync(57_001);
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['second']);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date(Date.now() - 50_000).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.events.filter(event => event === 'job-retrieved').length === 2);
+    expect((await f.state()).core?.queue).toEqual([]);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a new clip when the only earlier row is six seconds old on a 60-second camera', async () => {
+    const f = await setup({ clipLengthSeconds: 60, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
+    await jest.advanceTimersByTimeAsync(6_000);
+    const wakeAt = Date.now();
+    await f.push();
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    expect((await f.state()).core?.queue).toHaveLength(1);
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date(wakeAt).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.events.includes('job-retrieved'));
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+  });
+
+  it('accepts the second of two delayed recordings inside one tolerance window only after its own download', async () => {
+    const f = await setup({ clipLengthSeconds: 10, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
+    await jest.advanceTimersByTimeAsync(12_000);
+    await f.push(f.notification('first'));
+    await until(() => f.events.includes('job-retrieved'));
+    await jest.advanceTimersByTimeAsync(20_000);
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date().toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(12_000);
+    await f.push(f.notification('second'));
+    expect((await f.state()).core?.queue).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(28_001);
+    await until(() => f.events.filter(event => event === 'job-retrieved').length === 2);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
+    expect((await f.state()).core?.queue).toEqual([]);
+  });
+
+  it('does not promote an ambiguous backlog as each older row is consumed', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
+    await jest.advanceTimersByTimeAsync(20_000);
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date().toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(50_000);
+    await f.push();
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    expect((await f.state()).core?.queue).toHaveLength(1);
+    expect(f.events).not.toContain('job-retrieved');
+  });
+
+  it.each([true, false])('retains a delayed match after an unrelated catch-up download (success: %s)', async success => {
+    const f = await setup({ config: { initialDelaySeconds: 60, matchToleranceSeconds: 15 } });
+    await jest.advanceTimersByTimeAsync(10_000);
+    await f.push();
+    await jest.advanceTimersByTimeAsync(40_000);
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date().toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    if (!success) {
+      const download = f.transport.downloadMedia.getMockImplementation()!;
+      f.transport.downloadMedia.mockImplementationOnce(download).mockRejectedValueOnce(new OperationTimeoutError());
+    }
+    await jest.advanceTimersByTimeAsync(20_001);
+    await until(() => f.events.includes('job-retrieved'));
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual(success ? [101, 102] : [101]);
+    expect(f.events).not.toContain('job-cancelled');
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
+    expect((await f.state()).core?.queue).toEqual([]);
+  });
+
+  it('never treats a catalog prepared before the alert as evidence of a delayed recording', async () => {
+    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
+    f.media.push({ ...f.media[0], id: 102, device_name: 'Corner native name',
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await f.push(f.notification('other-camera', { camera: '41' }));
+    await until(() => f.events.includes('job-retrieved'));
+    await jest.advanceTimersByTimeAsync(10_000);
+    await f.push(f.notification('newer'));
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['newer']);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
+  });
+
+  it('keeps a delayed alert pending after a candidate download fails', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
+    f.transport.downloadMedia.mockRejectedValueOnce(new OperationTimeoutError());
+    await jest.advanceTimersByTimeAsync(70_000);
+    await f.push();
+    await until(async () => f.events.includes('download-invalid-media') && !(await f.state()).core?.operation);
+    expect((await f.state()).core?.queue).toHaveLength(1);
+    expect(f.events).not.toContain('job-retrieved');
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.events.includes('job-retrieved'));
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    expect((await f.state()).consumed).toHaveLength(1);
+  });
+
   it.each([true, false])('keeps a later wake pending through a catalog with only the prior clip (previously sent: %s)', async previouslySent => {
     const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 2 } });
     if (previouslySent) {
@@ -353,8 +485,8 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
   });
 
-  it('uses a fresh ordinary catalog when an exact early match follows an older eligible clip', async () => {
-    const f = await setup({ earlyNotification: true });
+  it('waits for the configured delay and collects the older clip before the exact match in a single catalog', async () => {
+    const f = await setup();
     await jest.advanceTimersByTimeAsync(10_000);
     const occurredAt = Date.now();
     f.media.unshift({ ...f.media[0], id: 102, created_at: new Date(occurredAt).toISOString(),
@@ -370,7 +502,7 @@ describe('native recording runtime composition', () => {
     await jest.advanceTimersByTimeAsync(1);
     await until(async () => (await f.state()).consumed.length === 2);
     expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
-    expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(2);
+    expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(1);
   });
 
   it.each(['route', 'download'] as const)('keeps a wake pending after an older clip fails at %s', async stage => {
@@ -673,7 +805,7 @@ describe('native recording runtime composition', () => {
     const options: NativeRecordingRuntimeOptions = { client: api, scope, storagePath: root,
       config: resolveNativeRecordingConfig(undefined), firebase: BLINK_FIREBASE_CLIENT, appVersion: '61.0', report: jest.fn(), matchingDevices: [],
       devices: [{ binding: { accountId: 10, networkId: 20, providerId: 40, target: 'camera', cameraId: 'camera:40', nativeName: 'Entry native name' },
-        settings: { exposeMotionDetected: true, homeKitSecureVideo: false, earlyNotificationMode: 'unmanaged' as const }, motion: jest.fn(), recording: () => undefined }],
+        settings: { exposeMotionDetected: true, homeKitSecureVideo: false }, motion: jest.fn(), recording: () => undefined }],
       eventSourceFactory: input => {
         const source = { options: input, setDemand: jest.fn().mockResolvedValue(undefined),
           reconnect: jest.fn().mockResolvedValue(undefined), stop: jest.fn().mockResolvedValue(undefined) };
@@ -943,836 +1075,19 @@ describe('native recording runtime composition', () => {
     expect(disabled.client.setDeviceEarlyNotification).not.toHaveBeenCalled();
   });
 
-  it('durably preserves an enabled original before changing Blink, then immediately offers a confirmed completed clip', async () => {
-    const f = await setup({ earlyNotification: true });
-    expect(f.settingWrites).toEqual([false]);
-    expect(f.settingReceipts[0].devices).toEqual([expect.objectContaining({ kind: 'camera', networkId: 20, deviceId: 40, rawType: 'catalina', original: true })]);
-    expect((await fs.stat(f.originalsPath)).mode & 0o777).toBe(0o600);
-    await f.push();
-    expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now());
-    await jest.advanceTimersByTimeAsync(0); await until(() => f.events.includes('offered'));
-    expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-    expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-    await f.runtime.stop();
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(1);
-    expect(f.settingWrites).toEqual([false]);
-  });
-
-  it.each([
-    { interrupted: true, oldMotion: true, delay: 60_000 },
-    { interrupted: true, oldMotion: false, delay: 0 },
-    { interrupted: false, oldMotion: true, delay: 0 },
-  ])('uses only uninterrupted Off confirmation for fast clip lookup: %j', async ({ interrupted, oldMotion, delay }) => {
-    const f = await setup({ earlyNotification: true });
-    const start = Date.now();
-    jest.setSystemTime(start + 10_000);
-    const oldTimestamp = Date.now();
-    if (interrupted) f.earlyProvider.current = true;
-    jest.setSystemTime(start + 20_000);
-    if (interrupted) f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      await options?.beforeChange?.(true);
-      f.earlyProvider.current = false;
-      return { supported: true, compatible: true, current: false, changed: false };
-    });
-    const since = f.events.length; await f.runtime.retryConnection();
-    await until(() => f.events.slice(since).includes('early-notification-confirmed-off'));
-    const occurredAt = oldMotion ? oldTimestamp : Date.now();
-    await f.push(f.notification('after-revalidation', { created_at: new Date(occurredAt).toISOString() }));
-    expect((await f.state()).core?.queue[0].eligibleAt).toBe(Math.max(Date.now(), occurredAt + delay));
-    expect(f.settingWrites).toEqual([false]);
-  });
-
-  it('does not claim or later restore a camera whose Early Notification was already off', async () => {
-    const f = await setup({ earlyNotification: true, earlyCurrent: false });
-    expect(f.settingWrites).toEqual([]);
-    await expect(fs.stat(f.originalsPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    await f.runtime.stop(); await f.rebind({ devices: [] });
-    expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([false, true])('forces On with a durable disabled original, then restores conditionally (manual=%s)', async manual => {
-    const f = await setup({ earlyNotificationMode: 'on', earlyCurrent: false });
-    expect(f.settingWrites).toEqual([true]);
-    expect(f.settingReceipts[0].devices).toEqual([expect.objectContaining({ original: false })]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).version).toBe(3);
-    await f.push();
-    expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now() + 60_000);
-    await f.runtime.stop();
-    if (manual) f.earlyProvider.current = false;
-    await f.rebind({ devices: [] });
-    expect(f.earlyProvider.current).toBe(false);
-    expect(f.settingWrites).toEqual(manual ? [true] : [true, false]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual([]);
-  });
-
-  it('switches force Off to force On through the saved original without changing the baseline', async () => {
-    const f = await setup({ earlyNotification: true });
-    await f.runtime.stop();
-    await f.rebind({ devices: [{ ...f.devices[0], settings: { ...f.devices[0].settings, earlyNotificationMode: 'on' } }] });
-    expect(f.settingWrites).toEqual([false, true]);
-    expect(f.earlyProvider.current).toBe(true);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual([]);
-    await f.runtime.stop(); await f.rebind({ devices: [] });
-    expect(f.settingWrites).toEqual([false, true]);
-  });
-
-  it.each([[1, true], [2, true], [2, false]] as const)('persists an exact backed-up v%i original as unverified without restoration: original=%s', async (version, original) => {
-    const f = await setup(); await f.runtime.stop();
-    const legacy = JSON.stringify({ version, scope: { accountId: 10, tier: 'u000' },
-      devices: [{ kind: 'camera', networkId: 20, deviceId: 40, rawType: 'catalina', original }] }, null, 4) + '\n';
-    await fs.writeFile(f.originalsPath, legacy, { mode: 0o600 });
-    await f.rebind({ devices: [] });
-    const journal = await fs.readFile(f.originalsPath, 'utf8');
-    expect(JSON.parse(journal)).toMatchObject({ version: 3, devices: [{ original, ownership: 'pending' }] });
-    expect(f.client.setDeviceEarlyNotification).not.toHaveBeenCalled();
-    expect(f.events).toContain('early-notification-pending-recovery-required');
-    const backups = (await fs.readdir(path.dirname(f.originalsPath))).filter(name => name.startsWith(path.basename(f.originalsPath) + '.v'));
-    expect(backups).toHaveLength(1);
-    expect(await fs.readFile(path.join(path.dirname(f.originalsPath), backups[0]), 'utf8')).toBe(legacy);
-    if (process.platform !== 'win32') expect((await fs.stat(path.join(path.dirname(f.originalsPath), backups[0]))).mode & 0o777).toBe(0o600);
-    const writes = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile');
-    try {
-      await f.runtime.stop(); await f.rebind({ devices: [] });
-      expect(await fs.readFile(f.originalsPath, 'utf8')).toBe(journal);
-      expect(writes).not.toHaveBeenCalledWith(f.originalsPath, expect.anything());
-      expect((await fs.readdir(path.dirname(f.originalsPath))).filter(name => name.startsWith(path.basename(f.originalsPath) + '.v'))).toEqual(backups);
-    } finally { writes.mockRestore(); }
-  });
-
-  it('supports reviewed offline pending recovery while preserving unrelated evidence and recording a fresh original', async () => {
-    const f = await setup({ earlyNotification: true, start: false }); await f.runtime.stop();
-    const other = { kind: 'camera', networkId: 20, deviceId: 41, rawType: 'catalina', original: true };
-    const legacy = JSON.stringify({ version: 2, scope: { accountId: 10, tier: 'u000' }, devices: [
-      { ...other, deviceId: 40, original: false }, other,
-    ] });
-    await fs.writeFile(f.originalsPath, legacy, { mode: 0o600 });
-    const migrated = await f.rebind();
-    expect(f.settingWrites).toEqual([]);
-    const backup = (await fs.readdir(path.dirname(f.originalsPath))).find(name => name.startsWith(path.basename(f.originalsPath) + '.v2-backup-'))!;
-    expect(await fs.readFile(path.join(path.dirname(f.originalsPath), backup), 'utf8')).toBe(legacy);
-    await migrated.stop();
-    const reviewedBackup = f.originalsPath + '.review-backup';
-    await fs.copyFile(f.originalsPath, reviewedBackup);
-    const reviewed = JSON.parse(await fs.readFile(f.originalsPath, 'utf8'));
-    const unrelated = reviewed.devices.find((row: { deviceId: number }) => row.deviceId === 41);
-    // Simulate the documented operator review while the bridge is stopped.
-    f.earlyProvider.current = true;
-    reviewed.devices = reviewed.devices.filter((row: { deviceId: number }) => row.deviceId !== 40);
-    await fs.writeFile(f.originalsPath, JSON.stringify(reviewed));
-    expect((await fs.stat(f.originalsPath)).mode & 0o777).toBe(0o600);
-    expect((await fs.stat(reviewedBackup)).mode & 0o777).toBe(0o600);
-    const restarted = await f.rebind();
-    await until(() => f.events.includes('early-notification-confirmed-off'));
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual(expect.arrayContaining([
-      unrelated, expect.objectContaining({ deviceId: 40, original: true, ownership: 'owned' }),
-    ]));
-    expect(f.settingWrites).toEqual([false]);
-    await restarted.stop(); await f.rebind({ devices: [] });
-    await until(() => f.events.includes('early-notification-restored'));
-    expect(f.earlyProvider.current).toBe(true);
-    expect(f.settingWrites).toEqual([false, true]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual([unrelated]);
-    expect(JSON.parse(await fs.readFile(reviewedBackup, 'utf8')).devices).toHaveLength(2);
-  });
-
-  it('bounds a held migration and fences its late backup before a replacement migrates', async () => {
-    const f = await setup(); await f.runtime.stop();
-    const legacy = JSON.stringify({ version: 2, scope: { accountId: 10, tier: 'u000' }, devices: [] });
-    await fs.writeFile(f.originalsPath, legacy, { mode: 0o600 });
-    const gate = deferred<void>(), copy = fs.copyFile.bind(fs);
-    let held = false;
-    const copying = jest.spyOn(fs, 'copyFile').mockImplementation(async (...args: Parameters<typeof fs.copyFile>) => {
-      if (!held) { held = true; await gate.promise; }
-      return copy(...args);
-    });
-    const writing = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile');
-    try {
-      const first = f.rebind({ devices: [] }); await until(() => held);
-      await jest.advanceTimersByTimeAsync(120_000);
-      const retiring = await first;
-      expect(f.events).toContain('early-notification-state-faulted');
-      expect(await fs.readFile(f.originalsPath, 'utf8')).toBe(legacy);
-      await retiring.stop();
-      gate.resolve(); await f.rebind({ devices: [] });
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).version).toBe(3);
-      const canonicalPath = await fs.realpath(f.originalsPath);
-      expect(writing.mock.calls.filter(([filename]) => filename === canonicalPath)).toHaveLength(1);
-    } finally { gate.resolve(); copying.mockRestore(); writing.mockRestore(); }
-  });
-
-  it('keeps a version-one journal intact and refuses force On when its required new original cannot persist', async () => {
-    const filename = path.join(root, '.blink-native-recording', '.early-notification-10-u000.json');
-    await fs.mkdir(path.dirname(filename), { recursive: true, mode: 0o700 });
-    const legacy = JSON.stringify({ version: 1, scope: { accountId: 10, tier: 'u000' }, devices: [] });
-    await fs.writeFile(filename, legacy, { mode: 0o600 });
-    const rename = fs.rename.bind(fs);
-    const failedJournal = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (String(args[1]).includes('.early-notification-')) throw new Error('Original journal disk failure');
-      return rename(...args);
-    });
-    try {
-      const f = await setup({ earlyNotificationMode: 'on', earlyCurrent: false });
-      expect(f.settingWrites).toEqual([]); expect(f.earlyProvider.current).toBe(false);
-      expect(f.events).toContain('early-notification-state-faulted');
-      expect(await fs.readFile(filename, 'utf8')).toBe(legacy);
-    } finally { failedJournal.mockRestore(); }
-  });
-
-  it('starts push and public motion before a held setting confirms, coalescing retries while retaining delayed HSV', async () => {
-    const f = await setup({ earlyNotification: true, start: false });
-    const gate = deferred<void>(); let entered = false;
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _rawType, _enabled, options) => {
-      await options?.beforeChange?.(true); entered = true; await gate.promise;
-      return { supported: true, compatible: true, current: false, changed: true };
-    });
-    const starting = f.runtime.start();
-    try {
-      await until(() => entered);
-      expect(f.setDemand).toHaveBeenCalledWith({ motionAccessory: true, hsv: true });
-      await starting;
-      await f.push(f.notification('before-confirmation'));
-      expect(f.publicMotion).toHaveBeenCalledTimes(1);
-      expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now() + 60_000);
-      await Promise.all([f.runtime.retryConnection(), f.runtime.retryConnection()]);
-      expect(f.reconnectSource).toHaveBeenCalledTimes(2);
-      expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-      await jest.advanceTimersByTimeAsync(1000); gate.resolve();
-      await until(() => f.events.includes('early-notification-confirmed-off'));
-      f.media[0].created_at = new Date(Date.now()).toISOString();
-      await f.push(f.notification('after-confirmation')); await jest.advanceTimersByTimeAsync(0);
-      await until(() => f.events.includes('offered'));
-      expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-      expect(f.publicMotion).toHaveBeenCalledTimes(2);
-    } finally { gate.resolve(); await starting; }
-  });
-
-  it('reconnects with the real SDK while its accepted preference command is awaiting status', async () => {
-    const api = new BlinkApi({ email: '', password: '', hardwareId: 'preference-reconnect', tier: scope.tier });
-    const auth = (api as unknown as { auth: BlinkAuth }).auth;
-    auth.setAccountMetadata(scope);
-    jest.spyOn(auth, 'ensureValidToken').mockResolvedValue(undefined);
-    jest.spyOn(auth, 'getAuthHeaders').mockReturnValue({ Authorization: 'Bearer fixture-auth' });
-    const status = deferred<Response>(), originalFetch = globalThis.fetch;
-    const setDemand = jest.fn().mockResolvedValue(undefined), reconnect = jest.fn().mockResolvedValue(undefined), motion = jest.fn();
-    let source!: FcmEventSourceOptions, configReads = 0, runtime: NativeRecordingRuntime | undefined;
-    const fetch = jest.fn<ReturnType<typeof globalThis.fetch>, Parameters<typeof globalThis.fetch>>().mockImplementation(async (url, request) => {
-      if (String(url).endsWith('/commands/707')) return status.promise;
-      if (request?.method === 'POST') return new Response(JSON.stringify({ id: 707 }));
-      configReads++;
-      return new Response(JSON.stringify({ camera: [{ early_notification_compatible: true, early_notification: configReads === 1 }] }));
-    });
-    try {
-      globalThis.fetch = fetch;
-      runtime = await NativeRecordingRuntime.create({ client: api, scope, storagePath: root,
-        config: resolveNativeRecordingConfig(undefined), firebase: BLINK_FIREBASE_CLIENT, appVersion: '61.0', report: jest.fn(), matchingDevices: [],
-        devices: [{ binding: { accountId: 10, networkId: 20, providerId: 40, target: 'camera', cameraId: 'camera:40', nativeName: 'Entry' },
-          rawType: 'catalina', settings: { exposeMotionDetected: true, homeKitSecureVideo: false, earlyNotificationMode: 'off' as const },
-          motion, recording: () => undefined }],
-        eventSourceFactory: input => { source = input; return { setDemand, reconnect, stop: jest.fn().mockResolvedValue(undefined) }; } });
-      runtimes.push(runtime); await runtime.start();
-      await until(() => fetch.mock.calls.some(([url]) => String(url).endsWith('/commands/707')));
-      expect(setDemand).toHaveBeenCalledWith({ motionAccessory: true, hsv: false });
-      expect(api.getRemoteOperationState().stateCommand).toMatchObject({ kind: 'early-notification', commandId: 707 });
-      await Promise.all([runtime.retryConnection(), runtime.retryConnection()]);
-      expect(reconnect).toHaveBeenCalledTimes(2);
-      expect(fetch).toHaveBeenCalledTimes(3); // Config GET, one settings POST, one held status GET.
-      await source.onNotification({ persistentMessageId: 'during-preference', scope, receivedAt: Date.now(), activatedAt: Date.now(),
-        data: { category: 'motion', event_type: 'cam2sm_motion', camera: '40', target: 'camera', network: '20',
-          created_at: new Date(Date.now()).toISOString() } }, new globalThis.AbortController().signal);
-      expect(motion).toHaveBeenCalledTimes(1);
-      let stopped = false; const stopping = runtime.stop().then(() => { stopped = true; });
-      await realImmediate(); expect(stopped).toBe(false);
-      status.resolve(new Response(JSON.stringify({ complete: true, status: 0 })));
-      await stopping;
-      expect(api.getRemoteOperationState().stateCommand).toBeUndefined();
-      expect(JSON.parse(await fs.readFile(path.join(root, '.blink-native-recording', '.early-notification-10-u000.json'), 'utf8')).devices).toHaveLength(1);
-    } finally {
-      status.resolve(new Response(JSON.stringify({ complete: true, status: 0 })));
-      await runtime?.stop().catch(() => undefined);
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it('keeps preference work stopped during a state-write fault, then resumes after explicit persistence recovery', async () => {
-    const f = await setup({ earlyNotification: true, earlyCurrent: false });
-    const rename = fs.rename.bind(fs);
-    const failStateWrite = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (args[1] === path.join(f.runtime.directory, 'state.json')) throw new Error('Runtime state disk failure');
-      return rename(...args);
-    });
-    await expect(f.source.saveState({ version: 1, scope, firebase: BLINK_FIREBASE_CLIENT, persistentIds: [] }))
-      .rejects.toThrow('Runtime state disk failure');
-    f.client.setDeviceEarlyNotification.mockClear(); f.earlyProvider.current = true;
-    try {
-      await expect(f.runtime.retryConnection()).rejects.toThrow('Runtime state disk failure');
-      expect(f.client.setDeviceEarlyNotification).not.toHaveBeenCalled();
-      await expect(fs.stat(f.originalsPath)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect(f.events).toContain('persistence-faulted');
-      failStateWrite.mockRestore();
-      await f.runtime.retryConnection(); await until(() => f.settingWrites.includes(false));
-      expect(f.events).toContain('persistence-recovered');
-      expect(f.client.setDeviceEarlyNotification).toHaveBeenCalled();
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(1);
-    } finally {
-      failStateWrite.mockRestore();
-      await f.runtime.stop();
-      runtimes = runtimes.filter(runtime => runtime !== f.runtime);
-    }
-  });
-
-  it.each([
-    { rawType: 'unsupported-model', calls: 0 },
-    { earlyCompatible: false, calls: 1 },
-    { earlyFailure: 'before-write' as const, calls: 1 },
-    { earlyFailure: 'after-write' as const, calls: 1 },
-  ])('keeps ordinary delay when Early Notification cannot be confirmed off: %p', async scenario => {
-    const f = await setup({ earlyNotification: true, ...scenario });
-    await f.push();
-    expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now() + 60_000);
-    await jest.advanceTimersByTimeAsync(59_999);
-    expect(f.transport.postEmpty).not.toHaveBeenCalled();
-    expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(scenario.calls);
-  });
-
-  it.each([
-    [new BlinkOperationNotStartedError('storage-pending'), 'not-started-storage-pending'],
-    [new BlinkOperationNotStartedError('state-command-pending'), 'not-started-state-command-pending'],
-    [Object.assign(new BlinkOperationNotStartedError('storage-pending'), { reason: 'PRIVATE_PROVIDER_TEXT' }), 'not-started'],
-    [new BlinkHttpError('password=PRIVATE_PROVIDER_TEXT', 409, '', 'https://private.invalid/token', 'POST'), 'http-409'],
-    [new BlinkHttpError('PRIVATE_PROVIDER_TEXT', 0, '', 'https://private.invalid/token', 'GET', undefined, undefined, 'network'), 'network'],
-    [new OperationTimeoutError(), 'timeout'],
-    [new BlinkEarlyNotificationNotConfirmedError(), 'readback-unconfirmed'],
-    [new Error('password=PRIVATE_PROVIDER_TEXT'), 'unexpected'],
-  ])('reports the camera and bounded preference failure category: %s', async (failure, category) => {
-    const f = await setup({ earlyNotification: true, start: false });
-    f.client.setDeviceEarlyNotification.mockRejectedValueOnce(failure);
-    await f.runtime.start();
-    await until(() => f.events.includes(`early-notification-${category}-faulted`));
-    expect(f.reports).toContainEqual({ event: `early-notification-${category}-faulted`, context: { camera: 'Entry native name' } });
-    const output = JSON.stringify(f.reports);
-    expect(output).not.toContain('PRIVATE_PROVIDER_TEXT'); expect(output).not.toContain('private.invalid');
-    await f.push();
-    expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now() + 60_000);
-  });
-
-  it('refuses the setting POST after original persistence fails while keeping delayed recording available', async () => {
-    const rename = fs.rename.bind(fs);
-    const failedJournal = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (String(args[1]).includes('.early-notification-')) throw new Error('Original journal disk failure');
-      return rename(...args);
-    });
-    const f = await setup({ earlyNotification: true });
-    failedJournal.mockRestore();
-    expect(f.settingWrites).toEqual([]); expect(f.earlyProvider.current).toBe(true);
-    expect(f.events).toContain('early-notification-unexpected-faulted');
-    await f.push(); await jest.advanceTimersByTimeAsync(60_000); await until(() => f.events.includes('offered'));
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([false, true])('does not retain ownership after an observed original and reconciled refusal; prior owned=%p', async existingOriginal => {
-    const f = await setup({ earlyNotification: true, start: false });
-    if (existingOriginal) {
-      await fs.writeFile(f.originalsPath, JSON.stringify({ version: 3, scope: { accountId: 10, tier: 'u000' },
-        devices: [{ kind: 'camera', networkId: 20, deviceId: 40, rawType: 'catalina', original: true, ownership: 'owned' }] }), { mode: 0o600 });
-      await f.runtime.stop();
-      await f.rebind();
-      await f.runtime.stop();
-    }
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      await options?.beforeChange?.(true);
-      f.earlyProvider.current = false;
-      return { supported: true, compatible: true, current: false, changed: false };
-    });
-    if (existingOriginal) await f.rebind();
-    else { await f.runtime.start(); await until(() => f.events.includes('early-notification-confirmed-off')); }
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(0);
-    expect(f.events).not.toContain('early-notification-unexpected-faulted');
-  });
-
-  it.each([
-    [new BlinkHttpError('Busy', 409, '', 'https://example.com/config', 'POST'), true],
-    [new BlinkHttpError('Forbidden', 403, '', 'https://example.com/config', 'POST'), true],
-    [new BlinkHttpError('Timeout', 408, '', 'https://example.com/config', 'POST'), false],
-    [new BlinkHttpError('Server error', 503, '', 'https://example.com/config', 'POST'), false],
-    [new BlinkHttpError('Lost reply', 0, '', 'https://example.com/config', 'POST', undefined, undefined, 'network'), false],
-    [new BlinkHttpError('Failed read', 409, '', 'https://example.com/config', 'GET'), false],
-  ] as const)('drops only a newly captured original after definite refusal: %s', async (failure, refused) => {
-    const f = await setup({ earlyNotification: true, start: false });
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      await options?.beforeChange?.(true);
-      throw failure;
-    });
-    await f.runtime.start();
-    await until(() => f.events.some(event => event.endsWith('-faulted')));
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(refused ? 0 : 1);
-    expect(f.settingWrites).toEqual([]);
-    if (refused) {
-      f.earlyProvider.current = false;
-      await f.runtime.stop(); await f.rebind({ devices: [] });
-      expect(f.earlyProvider.current).toBe(false);
-      expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-      expect(f.settingWrites).toEqual([]);
-    }
-  });
-
-  it('reports refusal journal cleanup failure while keeping delayed recording available', async () => {
-    const f = await setup({ earlyNotification: true, start: false });
-    const rename = fs.rename.bind(fs); let writes = 0;
-    const failure = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (path.basename(String(args[1])) === path.basename(f.originalsPath) && ++writes === 2) throw new Error('Cleanup disk failure');
-      return rename(...args);
-    });
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      await options?.beforeChange?.(true);
-      throw new BlinkHttpError('Busy', 409, '', 'https://example.com/config', 'POST');
-    });
-    try {
-      await f.runtime.start(); await until(() => f.events.includes('early-notification-http-409-faulted'));
-      expect(f.events).toContain('early-notification-originals-cleanup-faulted');
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(1);
-      await f.push();
-      expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now() + 60_000);
-    } finally { failure.mockRestore(); }
-  });
-
-  it('retries known discard before unchanged-state readback and never restores its unowned intent', async () => {
-    const f = await setup({ earlyNotification: true, start: false });
-    const rename = fs.rename.bind(fs); let writes = 0;
-    const failed = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (path.basename(String(args[1])) === path.basename(f.originalsPath) && ++writes === 2) throw new Error('Cleanup disk failure');
-      return rename(...args);
-    });
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      await options?.beforeChange?.(true);
-      throw new BlinkHttpError('Busy', 409, '', 'https://example.com/config', 'POST');
-    });
-    try {
-      await f.runtime.start(); await until(() => f.events.includes('early-notification-http-409-faulted'));
-    } finally { failed.mockRestore(); }
-    f.earlyProvider.current = false;
-    await f.runtime.retryConnection(); await until(() => f.events.includes('early-notification-confirmed-off'));
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual([]);
-    await f.runtime.stop(); await f.rebind({ devices: [] });
-    expect(f.earlyProvider.current).toBe(false); expect(f.settingWrites).toEqual([]);
-  });
-
-  it('preserves an unowned intent across a fresh process module after refused cleanup fails', async () => {
-    const f = await setup({ earlyNotification: true, start: false });
-    const rename = fs.rename.bind(fs); let writes = 0;
-    const failed = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (path.basename(String(args[1])) === path.basename(f.originalsPath) && ++writes === 2) throw new Error('Cleanup disk failure');
-      return rename(...args);
-    });
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      await options?.beforeChange?.(true);
-      throw new BlinkHttpError('Busy', 409, '', 'https://example.com/config', 'POST');
-    });
-    try {
-      await f.runtime.start(); await until(() => f.events.includes('early-notification-http-409-faulted'));
-    } finally { failed.mockRestore(); }
-    await f.runtime.stop(); f.earlyProvider.current = false;
-    let FreshRuntime!: typeof NativeRecordingRuntime;
-    await jest.isolateModulesAsync(async () => { FreshRuntime = (await import('../src/native-recording-runtime')).NativeRecordingRuntime; });
-    const restarted = await FreshRuntime.create({ ...f.runtimeOptions, devices: [] }); runtimes.push(restarted);
-    const since = f.events.length;
-    await restarted.start(); await until(() => f.events.slice(since).includes('early-notification-pending-recovery-required'));
-    expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-    expect(f.earlyProvider.current).toBe(false);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toMatchObject([{ original: true, ownership: 'pending' }]);
-  });
-
-  it.each([false, true])('never claims owned restoration when promotion cannot persist: prior owned=%s', async priorOwned => {
-    const f = await setup({ earlyNotification: true, start: priorOwned });
-    const write = secureJson.writeOwnerOnlyJsonFile;
-    const failed = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile').mockImplementation(async (filename, state) => {
-      if (path.basename(filename) === path.basename(f.originalsPath)
-        && (state as { devices?: { ownership?: string }[] }).devices?.some(row => row.ownership === 'owned')) throw new Error('Promotion disk failure');
-      await write(filename, state);
-    });
-    try {
-      if (priorOwned) await f.runtime.retryConnection(); else await f.runtime.start();
-      await until(() => f.events.includes('early-notification-unexpected-faulted'));
-    } finally { failed.mockRestore(); }
-    expect(f.settingReceipts[0].devices).toMatchObject([{ ownership: 'pending' }]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toMatchObject([{ ownership: 'pending' }]);
-    await f.runtime.stop(); await f.rebind({ devices: [] });
-    expect(f.earlyProvider.current).toBe(false); expect(f.settingWrites).toEqual([false]);
-  });
-
-  it('reconfirms only existing-owned continuity after an unchanged request with no change callback', async () => {
-    const f = await setup({ earlyNotification: true }); await f.runtime.stop();
-    const original = f.client.setDeviceEarlyNotification.getMockImplementation()!;
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (...args) => {
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('pending');
-      return original(...args);
-    });
-    const continued = await f.rebind();
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('owned');
-    expect(f.settingWrites).toEqual([false]);
-    await continued.stop(); await f.rebind({ devices: [] });
-    expect(f.settingWrites).toEqual([false, true]);
-  });
-
-  it.each([
-    ['reapply', 'liveview-pending'], ['restore', 'liveview-pending'],
-    ['reapply', 'storage-pending'], ['restore', 'storage-pending'],
-    ['reapply', 'state-command-pending'], ['restore', 'state-command-pending'],
-  ] as const)('retains prior ownership after %s admission is blocked by %s during durable demotion', async (pathway, reason) => {
-    const f = await setup({ earlyNotification: true });
-    if (pathway === 'restore') await f.runtime.stop();
-    const gate = deferred<void>(), write = secureJson.writeOwnerOnlyJsonFile;
-    let held = false, busy = false;
-    const writing = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile').mockImplementation(async (filename, state) => {
-      if (!held && path.basename(filename) === path.basename(f.originalsPath)
-        && (state as { devices?: { ownership?: string }[] }).devices?.some(row => row.ownership === 'pending')) {
-        held = true; await gate.promise;
-      }
-      await write(filename, state);
-    });
-    const normal = f.client.setDeviceEarlyNotification.getMockImplementation()!;
-    f.client.setDeviceEarlyNotification.mockImplementation(async (...args) => {
-      if (busy) throw new BlinkOperationNotStartedError(reason);
-      return normal(...args);
-    });
-    let current = f.runtime;
-    try {
-      const attempting = pathway === 'restore' ? f.rebind({ devices: [] }) : f.runtime.retryConnection();
-      await until(() => held); busy = true; gate.resolve();
-      const replacement = await attempting;
-      if (pathway === 'restore') current = replacement as NativeRecordingRuntime;
-      await until(() => f.events.includes(`early-notification-${pathway === 'restore' ? 'restore-' : ''}not-started-${reason}-faulted`));
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toMatchObject([{ original: true, ownership: 'owned' }]);
-      expect(f.settingWrites).toEqual([false]);
-      busy = false; const since = f.events.length;
-      await current.retryConnection();
-      await until(() => f.events.slice(since).includes(pathway === 'restore' ? 'early-notification-restored' : 'early-notification-confirmed-off'));
-      expect(f.settingWrites).toEqual(pathway === 'restore' ? [false, true] : [false]);
-      if (pathway === 'reapply') {
-        await current.stop(); await f.rebind({ devices: [] });
-        expect(f.settingWrites).toEqual([false, true]);
-      }
-    } finally { gate.resolve(); writing.mockRestore(); }
-  });
-
-  it.each(['reapply', 'restore'] as const)('keeps %s pending when definite admission ownership reinstatement cannot persist', async pathway => {
-    const f = await setup({ earlyNotification: true });
-    if (pathway === 'restore') await f.runtime.stop();
-    const write = secureJson.writeOwnerOnlyJsonFile;
-    const writing = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile').mockImplementation(async (filename, state) => {
-      if (path.basename(filename) === path.basename(f.originalsPath)
-        && (state as { devices?: { ownership?: string }[] }).devices?.some(row => row.ownership === 'owned')) throw new Error('Reinstatement disk failure');
-      await write(filename, state);
-    });
-    f.client.setDeviceEarlyNotification.mockRejectedValueOnce(new BlinkOperationNotStartedError('liveview-pending'));
-    try {
-      if (pathway === 'restore') await f.rebind({ devices: [] }); else await f.runtime.retryConnection();
-      await until(() => f.events.includes('early-notification-originals-revalidation-faulted'));
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('pending');
-      expect(f.settingWrites).toEqual([false]);
-    } finally { writing.mockRestore(); }
-  });
-
-  it.each(['reapply', 'restore'] as const)('does not reinstate %s ownership without exact untouched admission proof', async pathway => {
-    const cases = ['authority', 'route', 'lookalike', 'dispatched', 'wrapped', 'read-failure', 'timeout', 'callback-seen', 'stale-scope'] as const;
-    for (const kind of cases) {
-      const storagePath = path.join(root, `admission-${pathway}-${kind}`);
-      const f = await setup({ earlyNotification: true, storagePath });
-      if (pathway === 'restore') await f.runtime.stop();
-      f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-        if (kind === 'callback-seen') await options?.beforeChange?.(pathway === 'restore' ? false : true);
-        if (kind === 'stale-scope') f.client.getCachedIdentity.mockReturnValue({ ...scope, accountId: 99, sharedTier: 'u001' });
-        if (kind === 'authority') throw new BlinkOperationNotStartedError('ownership-unavailable');
-        if (kind === 'route') throw new BlinkOperationNotStartedError('invalid-native-route');
-        if (kind === 'lookalike') throw Object.assign(new Error('Admission lookalike'), { reason: 'liveview-pending', dispatched: false });
-        if (kind === 'dispatched') {
-          const sent = new BlinkOperationNotStartedError('liveview-pending');
-          Object.defineProperty(sent, 'dispatched', { value: true }); throw sent;
-        }
-        if (kind === 'timeout') throw new OperationTimeoutError();
-        if (kind === 'wrapped') throw new Error('Outcome unknown', { cause: new BlinkOperationNotStartedError('liveview-pending') });
-        if (kind === 'read-failure') throw new Error('Read failed');
-        throw new BlinkOperationNotStartedError('liveview-pending');
-      });
-      if (pathway === 'restore') await f.rebind({ devices: [] }); else await f.runtime.retryConnection();
-      await until(() => f.events.some(event => event.endsWith('-faulted')));
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('pending');
-      expect(f.settingWrites).toEqual([false]);
-    }
-  });
-
-  it.each([
-    ['new', 'unsent'], ['reapply', 'unsent'], ['restore', 'unsent'],
-    ['new', 'refused'], ['reapply', 'refused'], ['restore', 'refused'],
-  ] as const)('recovers %s preference work after a definite %s POST using the observed value', async (pathway, outcome) => {
-    const f = await setup({ earlyNotification: true, start: pathway !== 'new' });
-    if (pathway === 'restore') await f.runtime.stop();
-    if (pathway === 'reapply') f.earlyProvider.current = true;
-    const error = outcome === 'refused'
-      ? new BlinkHttpError('Refused', 409, '', 'https://example.com/config', 'POST')
-      : new BlinkHttpError('Connection failed', 0, '', 'https://example.com/config', 'POST', undefined, undefined, 'network');
-    if (outcome === 'unsent') Object.defineProperty(error, 'dispatched', { value: false });
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      expect(options?.expectedCurrent).toBe(pathway === 'restore' ? false : undefined);
-      await options?.beforeChange?.(f.earlyProvider.current);
-      throw error;
-    });
-    let current = f.runtime;
-    if (pathway === 'restore') current = await f.rebind({ devices: [] });
-    else if (pathway === 'new') await current.start(); else await current.retryConnection();
-    await until(() => f.events.some(event => event.endsWith('-faulted')));
-    const rows = JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices;
-    if (pathway === 'restore') expect(rows).toMatchObject([{ original: true, ownership: 'owned' }]);
-    else expect(rows).toEqual([]);
-    expect(f.settingWrites).toEqual(pathway === 'new' ? [] : [false]);
-    const since = f.events.length; await current.retryConnection();
-    await until(() => f.events.slice(since).includes(pathway === 'restore' ? 'early-notification-restored' : 'early-notification-confirmed-off'));
-    expect(f.settingWrites).toEqual(pathway === 'restore' ? [false, true] : pathway === 'new' ? [false] : [false, false]);
-  });
-
-  it.each(['reapply', 'restore'] as const)('retains %s ownership after a proven unsent initial metadata GET', async pathway => {
-    const f = await setup({ earlyNotification: true });
-    if (pathway === 'restore') await f.runtime.stop();
-    const error = new BlinkHttpError('Connection failed', 0, '', 'https://example.com/config', 'GET', undefined, undefined, 'network');
-    Object.defineProperty(error, 'dispatched', { value: false });
-    f.client.setDeviceEarlyNotification.mockRejectedValueOnce(error);
-    let current = f.runtime;
-    if (pathway === 'restore') current = await f.rebind({ devices: [] }); else await current.retryConnection();
-    await until(() => f.events.some(event => event.endsWith('-faulted')));
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('owned');
-    const since = f.events.length; await current.retryConnection();
-    await until(() => f.events.slice(since).includes(pathway === 'restore' ? 'early-notification-restored' : 'early-notification-confirmed-off'));
-    expect(f.settingWrites).toEqual(pathway === 'restore' ? [false, true] : [false]);
-  });
-
-  it.each(['reapply', 'restore'] as const)('keeps %s pending after unproven HTTP outcomes despite a realistic callback value', async pathway => {
-    for (const kind of ['unknown-post', 'sent-post', 'unsent-get', 'get-409', 'get-503', 'post-408', 'post-500', 'lookalike', 'wrapped', 'stale'] as const) {
-      const f = await setup({ earlyNotification: true, storagePath: path.join(root, `http-${pathway}-${kind}`) });
-      if (pathway === 'restore') await f.runtime.stop(); else f.earlyProvider.current = true;
-      f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-        await options?.beforeChange?.(f.earlyProvider.current);
-        const method = kind === 'unsent-get' || kind === 'get-409' || kind === 'get-503' ? 'GET' : 'POST';
-        const status = kind === 'get-409' ? 409 : kind === 'get-503' ? 503 : kind === 'post-408' ? 408 : kind === 'post-500' ? 500 : 0;
-        const error = new BlinkHttpError('Request failed', status, '', 'https://example.com/config', method, undefined, undefined, status ? 'http' : 'network');
-        if (kind === 'unsent-get' || kind === 'stale') Object.defineProperty(error, 'dispatched', { value: false });
-        if (kind === 'sent-post') Object.defineProperty(error, 'dispatched', { value: true });
-        if (kind === 'lookalike') throw Object.assign(new Error('Lookalike'), { method: 'POST', failure: 'network', dispatched: false });
-        if (kind === 'wrapped') throw new Error('Outcome unknown', { cause: error });
-        if (kind === 'stale') f.client.getCachedIdentity.mockReturnValue({ ...scope, accountId: 99, sharedTier: 'u001' });
-        throw error;
-      });
-      if (pathway === 'restore') await f.rebind({ devices: [] }); else await f.runtime.retryConnection();
-      await until(() => f.events.some(event => event.endsWith('-faulted')));
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('pending');
-      expect(f.settingWrites).toEqual([false]);
-    }
-  });
-
-  it('leaves a refused reapply unowned after prior ownership ended and a fresh process starts', async () => {
-    const f = await setup({ earlyNotification: true }); f.earlyProvider.current = true;
-    const rename = fs.rename.bind(fs); let writes = 0;
-    const failed = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (path.basename(String(args[1])) === path.basename(f.originalsPath) && ++writes === 2) throw new Error('Cleanup disk failure');
-      return rename(...args);
-    });
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _raw, _enabled, options) => {
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('pending');
-      await options?.beforeChange?.(true);
-      throw new BlinkHttpError('Busy', 409, '', 'https://example.com/config', 'POST');
-    });
-    try {
-      await f.runtime.retryConnection(); await until(() => f.events.includes('early-notification-http-409-faulted'));
-    } finally { failed.mockRestore(); }
-    await f.runtime.stop(); f.earlyProvider.current = false;
-    let FreshRuntime!: typeof NativeRecordingRuntime;
-    await jest.isolateModulesAsync(async () => { FreshRuntime = (await import('../src/native-recording-runtime')).NativeRecordingRuntime; });
-    const restarted = await FreshRuntime.create({ ...f.runtimeOptions, devices: [] }); runtimes.push(restarted);
-    const since = f.events.length;
-    await restarted.start(); await until(() => f.events.slice(since).includes('early-notification-pending-recovery-required'));
-    expect(f.earlyProvider.current).toBe(false); expect(f.settingWrites).toEqual([false]);
-    expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(2);
-  });
-
-  it('persists an unowned restoration intent before a successful restore whose cleanup fails', async () => {
-    const f = await setup({ earlyNotification: true }); await f.runtime.stop();
-    const rename = fs.rename.bind(fs); let writes = 0;
-    const failed = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (path.basename(String(args[1])) === path.basename(f.originalsPath) && ++writes === 2) throw new Error('Cleanup disk failure');
-      return rename(...args);
-    });
-    let replacement!: NativeRecordingRuntime;
-    try { replacement = await f.rebind({ devices: [] }); } finally { failed.mockRestore(); }
-    expect(f.settingReceipts[1].devices).toMatchObject([{ ownership: 'pending' }]);
-    expect(f.settingWrites).toEqual([false, true]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toMatchObject([{ original: true, ownership: 'pending' }]);
-    await replacement.stop(); f.earlyProvider.current = false;
-    let FreshRuntime!: typeof NativeRecordingRuntime;
-    await jest.isolateModulesAsync(async () => { FreshRuntime = (await import('../src/native-recording-runtime')).NativeRecordingRuntime; });
-    const restarted = await FreshRuntime.create({ ...f.runtimeOptions, devices: [] }); runtimes.push(restarted);
-    const since = f.events.length;
-    await restarted.start(); await until(() => f.events.slice(since).includes('early-notification-pending-recovery-required'));
-    expect(f.earlyProvider.current).toBe(false); expect(f.settingWrites).toEqual([false, true]);
-  });
-
-  it('does not enter a preference request when its owned-intent demotion cannot persist', async () => {
-    const f = await setup({ earlyNotification: true });
-    const rename = fs.rename.bind(fs);
-    const failed = jest.spyOn(fs, 'rename').mockImplementation(async (...args: Parameters<typeof fs.rename>) => {
-      if (path.basename(String(args[1])) === path.basename(f.originalsPath)) throw new Error('Demotion disk failure');
-      return rename(...args);
-    });
-    try {
-      await f.runtime.retryConnection(); await until(() => f.events.includes('early-notification-unexpected-faulted'));
-      expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-      await f.push(); expect(f.publicMotion).toHaveBeenCalledTimes(1);
-    } finally { failed.mockRestore(); }
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('owned');
-  });
-
-  it('keeps another camera preference and public motion available while an intent needs review', async () => {
-    const f = await setup({ earlyNotification: true, earlyFailure: 'after-write', secondCamera: true, start: false });
-    f.devices[1].rawType = 'catalina'; f.devices[1].settings.earlyNotificationMode = 'off';
-    await f.runtime.start(); await until(() => f.events.includes('early-notification-confirmed-off'));
-    expect(f.reports).toContainEqual({ event: 'early-notification-confirmed-off', context: { camera: 'Corner native name' } });
-    await f.runtime.retryConnection(); await until(() => f.events.includes('early-notification-pending-recovery-required'));
-    expect(f.client.setDeviceEarlyNotification.mock.calls.filter(call => call[2] === 40)).toHaveLength(1);
-    expect(f.client.setDeviceEarlyNotification.mock.calls.filter(call => call[2] === 41).length).toBeGreaterThanOrEqual(1);
-    await f.push(); expect(f.publicMotion).toHaveBeenCalledTimes(1);
-  });
-
-  it.each((['reapply', 'restore'] as const).flatMap(pathway =>
-    (['http', 'network', 'response'] as const).map(failure => [pathway, failure] as const)))
-  ('retains %s ownership after a terminal initial config GET %s failure and recovers normally', async (pathway, failure) => {
-    const f = await setup({ earlyNotification: true });
-    if (pathway === 'restore') await f.runtime.stop();
-    f.client.setDeviceEarlyNotification.mockRejectedValueOnce(new BlinkHttpError('Read failed', failure === 'http' ? 503 : 0,
-      '', 'https://example.com/config', 'GET', undefined, undefined, failure));
-    let current = f.runtime;
-    if (pathway === 'restore') current = await f.rebind({ devices: [] }); else await current.retryConnection();
-    await until(() => f.events.some(event => event.endsWith('-faulted')));
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toMatchObject([{ original: true, ownership: 'owned' }]);
-    expect(f.settingWrites).toEqual([false]);
-    const since = f.events.length; await current.retryConnection();
-    await until(() => f.events.slice(since).includes(pathway === 'restore' ? 'early-notification-restored' : 'early-notification-confirmed-off'));
-    if (pathway === 'reapply') { await current.stop(); await f.rebind({ devices: [] }); }
-    expect(f.settingWrites).toEqual([false, true]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual([]);
-  });
-
-  it.each([false, true])('restores only a still-owned off value when management ends, preserving manual changes: external=%p', async externallyEnabled => {
-    const f = await setup({ earlyNotification: true });
-    await f.runtime.stop();
-    f.earlyProvider.current = externallyEnabled;
-    await f.rebind({ devices: [] });
-    expect(f.earlyProvider.current).toBe(true);
-    expect(f.settingWrites).toEqual(externallyEnabled ? [false] : [false, true]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual([]);
-    expect(f.setDemand).toHaveBeenLastCalledWith({ motionAccessory: false, hsv: false });
-  });
-
-  it('retains original ownership across an inherited-true replacement and authenticated client rotation', async () => {
-    const f = await setup({ earlyNotification: true });
-    await f.runtime.stop(); await f.rebind();
-    expect(f.settingWrites).toEqual([false]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(1);
-    await f.runtime.stop();
-    f.client.getCachedIdentity.mockReturnValue({ ...scope, clientId: 12, sharedTier: 'u001' });
-    await f.rebind({ scope: { ...scope, clientId: 12 }, devices: [] });
-    expect(f.settingWrites).toEqual([false, true]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toEqual([]);
-  });
-
-  it('retains unknown original evidence without promotion or restoration after unchanged readback', async () => {
-    const f = await setup({ earlyNotification: true, earlyFailure: 'after-write' });
-    expect(f.settingWrites).toEqual([false]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toMatchObject([{ original: true, ownership: 'pending' }]);
-    f.earlyProvider.failure = undefined;
+  it.each(['owned', 'pending'])('leaves a legacy %s preference journal untouched on startup and reconnect', async ownership => {
+    const directory = path.join(root, '.blink-native-recording');
+    await fs.mkdir(directory, { mode: 0o700 });
+    const journal = path.join(directory, '.early-notification-10-u000.json');
+    const original = JSON.stringify({ version: 3, scope: { accountId: 10, tier: 'u000' },
+      devices: [{ kind: 'camera', networkId: 20, deviceId: 40, rawType: 'catalina', original: true, ownership }] });
+    await fs.writeFile(journal, original, { mode: 0o600 });
+    const f = await setup();
     await f.runtime.retryConnection();
-    await until(() => f.events.includes('early-notification-pending-recovery-required'));
-    expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-    await f.push();
-    expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now() + 60_000);
-    await f.runtime.stop(); await f.rebind({ devices: [] });
-    expect(f.earlyProvider.current).toBe(false);
-    expect(f.settingWrites).toEqual([false]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toMatchObject([{ original: true, ownership: 'pending' }]);
-  });
-
-  it('retains the original and delayed event path while a setting command remains unresolved without replaying it', async () => {
-    const f = await setup({ earlyNotification: true, earlyFailure: 'after-write' });
-    f.client.getRemoteOperationState.mockReturnValue({ storage: [], persistenceFailed: false,
-      stateCommand: { reservationId: 'setting-command', kind: 'early-notification', accountId: 10, networkId: 20,
-        deviceId: 40, commandId: 707, phase: 'unresolved', statusReads: 1 } });
-    f.client.reconcileKnownStateCommand.mockResolvedValue({ confirmed: false, commandId: 707 });
-    await f.runtime.retryConnection(); await f.push();
-    expect(f.client.setDeviceEarlyNotification).toHaveBeenCalledTimes(1);
-    expect(f.settingWrites).toEqual([false]);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(1);
-    expect((await f.state()).core?.queue[0].eligibleAt).toBe(Date.now() + 60_000);
-    await jest.advanceTimersByTimeAsync(60_000);
-    expect(f.transport.postEmpty).not.toHaveBeenCalled();
-  });
-
-  it('drains in-flight setting reconciliation before releasing ownership and leaves originals for the replacement', async () => {
-    const f = await setup({ earlyNotification: true, earlyCurrent: false });
-    const gate = deferred<void>(); let entered = false;
-    f.client.setDeviceEarlyNotification.mockImplementationOnce(async (_kind, _network, _id, _rawType, _enabled, options) => {
-      await options?.beforeChange?.(true); entered = true; await gate.promise;
-      return { supported: true, compatible: true, current: false, changed: true };
-    });
-    const retry = f.runtime.retryConnection(); await until(() => entered);
-    let stopped = false; const stopping = f.runtime.stop().then(() => { stopped = true; });
-    await realImmediate();
-    expect(stopped).toBe(false); expect(f.releaseOwnership).not.toHaveBeenCalled();
-    gate.resolve(); await Promise.all([retry, stopping]);
-    expect(f.releaseOwnership).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices).toHaveLength(1);
-    const before = await fs.readFile(f.originalsPath, 'utf8');
-    await jest.advanceTimersByTimeAsync(60_000);
-    expect(await fs.readFile(f.originalsPath, 'utf8')).toBe(before);
-  });
-
-  it('waits for an ordinary catalog before collecting nearby unconsumed clips after an early miss', async () => {
-    const f = await setup({ earlyNotification: true });
-    await jest.advanceTimersByTimeAsync(10_000);
-    const occurredAt = Date.now();
-    await f.push(); await jest.advanceTimersByTimeAsync(0);
-    await until(async () => (await f.state()).core?.queue[0]?.attempts === 0 && (await f.state()).core?.queue[0]?.eligibleAt === Date.now() + 60_000
-      && !(await f.state()).core?.operation);
-    expect(f.transport.downloadMedia).not.toHaveBeenCalled();
-    expect((await f.state()).core?.queue).toHaveLength(1);
-    expect(f.readyMotion).not.toHaveBeenCalledWith(true);
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date(occurredAt).toISOString(),
-      media: '/api/v1/accounts/10/networks/20/sync_modules/30/local_storage/manifest/91/clip/request/102/' });
-    // The cached old row must not gain a fuzzy match just because time passes.
-    await jest.advanceTimersByTimeAsync(59_999);
-    expect(f.transport.postEmpty).toHaveBeenCalledTimes(1);
-    await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('offered'));
-    expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(2);
-    await jest.advanceTimersByTimeAsync(1);
-    await until(async () => (await f.state()).consumed.length === 2);
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
-  });
-
-  it('does not promote the early cached clip when a fallback catalog request is refused', async () => {
-    const f = await setup({ earlyNotification: true });
-    await jest.advanceTimersByTimeAsync(10_000);
-    const occurredAt = Date.now();
-    await f.push(); await jest.advanceTimersByTimeAsync(0);
-    await until(async () => (await f.state()).core?.queue[0]?.attempts === 0
-      && (await f.state()).core?.queue[0]?.eligibleAt === occurredAt + 60_000 && !(await f.state()).core?.operation);
-    f.transport.postEmpty.mockRejectedValueOnce(new BlinkHttpError('Sync Module busy', 409, '',
-      'https://rest-u000.immedia-semi.com/api/v1/example', 'POST'));
-    await jest.advanceTimersByTimeAsync(60_000);
-    await until(async () => f.events.includes('catalog-refused') && !(await f.state()).core?.operation);
-    expect(f.transport.downloadMedia).not.toHaveBeenCalled();
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date(occurredAt).toISOString(),
-      media: '/api/v1/accounts/10/networks/20/sync_modules/30/local_storage/manifest/91/clip/request/102/' });
-    await jest.advanceTimersByTimeAsync(60_000); await until(() => f.events.includes('offered'));
-    await jest.advanceTimersByTimeAsync(1);
-    await until(async () => (await f.state()).consumed.length === 2);
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    await f.runtime.stop();
+    expect(f.client.setDeviceEarlyNotification).not.toHaveBeenCalled();
+    expect(f.events.some(event => event.startsWith('early-notification'))).toBe(false);
+    expect(await fs.readFile(journal, 'utf8')).toBe(original);
   });
 
   it.each([
@@ -2889,7 +2204,7 @@ describe('native recording runtime composition', () => {
           events.push(event);
           if (event === 'persistence-recovered') recovered.push(JSON.parse(readFileSync(filename, 'utf8')));
         }, devices: [{ binding: { accountId: 10, networkId: 20, providerId: 40, target: 'camera', cameraId: 'camera:40', nativeName: 'Entry' },
-          settings: { exposeMotionDetected: true, homeKitSecureVideo: false, earlyNotificationMode: 'unmanaged' as const }, motion, recording: () => undefined }],
+          settings: { exposeMotionDetected: true, homeKitSecureVideo: false }, motion, recording: () => undefined }],
         eventSourceFactory: input => { source = input; return { setDemand: jest.fn().mockResolvedValue(undefined),
           reconnect: jest.fn().mockResolvedValue(undefined), stop: jest.fn().mockResolvedValue(undefined) }; } });
       filename = path.join(runtime.directory, 'state.json');
@@ -2921,42 +2236,6 @@ describe('native recording runtime composition', () => {
       await notify(); expect(motion).toHaveBeenCalledTimes(1);
       expect(jest.mocked(globalThis.fetch).mock.calls.filter(([, request]) => request?.method === 'POST')).toHaveLength(1);
     } finally { failAll = false; failLatest = false; saving.mockRestore(); globalThis.fetch = originalFetch; }
-  });
-
-  it('drains a late preference intent before a replacement loads it as unverified', async () => {
-    const f = await setup({ earlyNotification: true, earlyCurrent: false }), gate = deferred<void>();
-    const write = secureJson.writeOwnerOnlyJsonFile, realpath = fs.realpath.bind(fs), lstat = fs.lstat.bind(fs);
-    let held = false, replacementResolvingRoot = false;
-    const resolving = jest.spyOn(fs, 'realpath').mockImplementation(async location => {
-      const resolved = await realpath(location);
-      if (location === root) replacementResolvingRoot = true;
-      return resolved;
-    });
-    const loading = jest.spyOn(fs, 'lstat').mockImplementation(location => lstat(location));
-    const saving = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile').mockImplementation(async (...args) => {
-      if (!held && path.basename(args[0]) === path.basename(f.originalsPath)) { held = true; await gate.promise; }
-      return write(...args);
-    });
-    try {
-      f.earlyProvider.current = true;
-      await f.runtime.retryConnection(); await until(() => held);
-      const stopping = expect(f.runtime.stop()).rejects.toBeInstanceOf(OperationTimeoutError);
-      await jest.advanceTimersByTimeAsync(120000); await stopping;
-      runtimes = runtimes.filter(runtime => runtime !== f.runtime);
-      loading.mockClear();
-      const blocked = expect(f.rebind()).rejects.toBeInstanceOf(OperationTimeoutError);
-      await until(() => replacementResolvingRoot);
-      await jest.advanceTimersByTimeAsync(120000); await blocked;
-      expect(loading).not.toHaveBeenCalledWith(f.originalsPath);
-      expect(loading).not.toHaveBeenCalledWith(path.join(f.runtime.directory, 'state.json'));
-      gate.resolve(); await f.rebind();
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices)
-        .toEqual([expect.objectContaining({ deviceId: 40, original: true })]);
-      expect(f.settingWrites).toEqual([]);
-      expect(JSON.parse(await fs.readFile(f.originalsPath, 'utf8')).devices[0].ownership).toBe('pending');
-    } finally {
-      gate.resolve(); saving.mockRestore(); resolving.mockRestore(); loading.mockRestore();
-    }
   });
 
   it('bounds shutdown during a held journal write and serializes the late file replacement before a new runtime writes', async () => {
