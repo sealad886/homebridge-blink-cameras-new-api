@@ -405,6 +405,17 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
     expect((await f.state()).core?.queue).toHaveLength(1);
     expect(f.events).not.toContain('job-retrieved');
+
+    // A later catalog can publish a new recording that finished before the alert.
+    f.media.push({ ...f.media[0], id: 103, created_at: new Date(Date.now() - 10_000).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/103/') });
+    await jest.advanceTimersByTimeAsync(60_001);
+    await until(() => f.events.includes('job-retrieved')
+      || f.events.filter(event => event === 'acquisition-missing').length === 2);
+    expect(f.events).toContain('job-retrieved');
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102, 103]);
+    expect((await f.state()).core?.queue).toEqual([]);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
   });
 
   it.each([true, false])('retains a delayed match after an unrelated catch-up download (success: %s)', async success => {

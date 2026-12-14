@@ -111,7 +111,7 @@ export class NativeRecordingRuntime {
   private readonly devices = new Map<string, NativeRuntimeDevice>();
   private readonly matchingDevices: readonly NativeMotionDevice[];
   private readonly catalogs = new Map<string, { catalog: NativeStorageCatalog; startedAt: number; rejected: Set<string> }>();
-  private readonly wakes = new Map<string, { epoch: number; clipLengthMs: number; matched?: boolean; ambiguous?: boolean }>();
+  private readonly wakes = new Map<string, { epoch: number; clipLengthMs: number; matched?: boolean; ambiguousThrough?: number }>();
   private readonly enabledSince = new Map<string, number>();
   private readonly policyEpochs = new Map<string, number>();
   private readonly policyChanges = new Set<Promise<void>>();
@@ -505,7 +505,7 @@ export class NativeRecordingRuntime {
       notBefore: Math.max(0, enabledAt, now - this.options.config.maxJobAgeMs), notAfter: now });
     const wake = this.wakes.get(observationKey(event));
     if (all.status !== 'found') {
-      if (wake?.matched && all.status === 'missing') return { status: 'found' as const, clips: [], observed: true, delayed: undefined, ambiguous: false };
+      if (wake?.matched && all.status === 'missing') return { status: 'found' as const, clips: [], observed: true, delayed: undefined, ambiguousThrough: undefined };
       return all;
     }
     const consumed = new Set([...this.state.consumed, ...this.state.downloads.map(asset => asset.identity)]);
@@ -514,11 +514,13 @@ export class NativeRecordingRuntime {
       && clip.captureTimeMs >= event.occurredAt && clip.captureTimeMs - event.occurredAt <= this.options.config.matchToleranceMs);
     // A pre-alert catalog only proves backlog. Never claim earlier media
     // already indexed by another wake, including media still being delivered.
-    const candidates = !observed && wake && !wake.ambiguous && cached.startedAt >= event.occurredAt
-      ? pending.filter(clip => event.occurredAt - clip.captureTimeMs >= wake.clipLengthMs
+    const candidates = !observed && wake && cached.startedAt >= event.occurredAt
+      ? pending.filter(clip => clip.captureTimeMs > (wake.ambiguousThrough ?? -1)
+        && event.occurredAt - clip.captureTimeMs >= wake.clipLengthMs
         && event.occurredAt - clip.captureTimeMs <= this.options.config.matchToleranceMs) : [];
     const delayed = candidates.length === 1 ? candidates[0].identity : undefined;
-    return { status: 'found' as const, clips: pending, observed, delayed, ambiguous: candidates.length > 1 };
+    const ambiguousThrough = candidates.length > 1 ? candidates[candidates.length - 1].captureTimeMs : undefined;
+    return { status: 'found' as const, clips: pending, observed, delayed, ambiguousThrough };
   }
 
   private earliest(event: NativeRecordingObservation): number {
@@ -597,9 +599,9 @@ export class NativeRecordingRuntime {
       return { status: 'missing' };
     }
     if (selection.status !== 'found') { this.report(`clip-${selection.status}`, this.observationContext(event, request.attempt)); return { status: 'skipped' }; }
-    // Draining a backlog must never turn two plausible recordings into
-    // a single candidate by elimination on the next pass through the FIFO.
-    if (selection.ambiguous) wake.ambiguous = true;
+    // Candidates are in capture order. Draining an ambiguous group cannot
+    // prove a match, but a later catalog can reveal a newer recording.
+    if (selection.ambiguousThrough !== undefined) wake.ambiguousThrough = selection.ambiguousThrough;
     const [match, nextClip] = selection.clips;
     const afterClip: NativeRecordingAcquisitionResult = nextClip ? { status: 'continue', eligibleAt: Date.now() }
       : selection.observed ? { status: 'retrieved' } : { status: 'missing' };

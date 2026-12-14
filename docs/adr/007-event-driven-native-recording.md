@@ -211,6 +211,8 @@ and a push carries no reliable USB clip ID.
 Only the event that successfully indexed the download can claim that earlier
 clip. Remember a match while draining later clips in capture order. Multiple
 plausible earlier candidates remain ambiguous after downloading the first.
+Remember the newest capture time in that group for this alert. A later catalog
+can still supply a single qualifying recording captured after the group.
 Missing and ambiguous events retain the existing bounded retries. This adds
 no configuration requests or writes to Blink.
 
