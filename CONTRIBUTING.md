@@ -1,6 +1,6 @@
 # Contributing
 
-Last reviewed: 16 November 2026.
+Last reviewed December 14, 2026.
 
 This guide owns contributor setup, local checks, and the pull-request workflow.
 For installation and operation, start with the [README](README.md). See the
@@ -123,4 +123,10 @@ is built from the maintained Markdown and selected illustrations. Documentation
 pull requests run a separate validation workflow; eligible changes merged to
 `main` publish automatically through GitHub Pages. See the
 [documentation build and publication guide](output/documentation/README.md) for
-local checks, build inputs and the publication boundary.
+local checks, build inputs, and the publication boundary.
+
+Run `npm ci --prefix tools/docs --ignore-scripts` and
+`npm --prefix tools/docs run verify` with Node.js 22.12 or later. Check the
+rendered article against the [synthetic settings preview](output/articles/set-up-blink-cameras-in-apple-home/SCREENSHOTS.md)
+when a control or screenshot changes. A package README or description update
+on npm requires a [versioned release](docs/RELEASE.md#documentation-publication).

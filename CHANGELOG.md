@@ -3,11 +3,22 @@
 All notable changes to this project will be documented in this file.
 
 Acceptance notes describe evidence available when each version was prepared,
-not current installation instructions. The [release guide](docs/RELEASE.md)
-owns current promotion requirements; the [hardening ledger](docs/plans/security-hardening.md)
-owns subsequent acceptance and finding dispositions.
+not current installation instructions. The [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md)
+owns current promotion requirements. The [hardening ledger](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/plans/security-hardening.md)
+tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
+
+## [2.0.2-beta.3] - 2026-12-14
+
+### Documentation
+
+- Refresh the illustrated setup, package description, and offline guide.
+  Explain which video tasks use the included helper and which require FFmpeg.
+- Distinguish stable and beta recording settings. Follow a motion event from
+  Blink Local Storage to saved Home playback and interpret connection warnings.
+- Plugin behavior, settings, and retry limits are unchanged from 2.0.2-beta.2.
+  No migration or re-pairing is required for this update.
 
 ## [2.0.2-beta.2] - 2026-12-14
 

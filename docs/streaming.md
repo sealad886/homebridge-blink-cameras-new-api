@@ -3,7 +3,7 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed: 23 November 2026. See the [release guide](RELEASE.md) for package
+Last reviewed December 14, 2026. See the [release guide](RELEASE.md) for package
 qualification and physical runtime acceptance.
 
 This guide owns external codec requirements, transport, quality and talkback.
@@ -22,14 +22,26 @@ prints an actionable startup warning and disables live video, snapshots and
 HomeKit recording before camera media requests. Arm/disarm, public motion and
 settings continue to work. After installing a compatible build, update the
 Homebridge service PATH or `ffmpegPath` and restart the Blink child bridge.
-An unconfigured bridge does not probe FFmpeg. In `2.0.1-alpha.0`, the plugin can
-reuse a successful capability check while the FFmpeg executable is unchanged.
-Host development checks used FFmpeg 9.0.2.
+An unconfigured bridge skips this check. The plugin can reuse a successful
+capability check while the FFmpeg executable is unchanged.
 
-The package retains a hash-verified protection/launch helper for Linux x64/arm64,
-macOS x64/arm64 and Windows x64. It links libsrtp, not FFmpeg. Missing, unsupported
-or modified helpers refuse streaming before requesting vendor media. Final tested
-OS baselines and installed-package evidence belong in the [release guide](RELEASE.md).
+### What the included helper does
+
+Install FFmpeg yourself. Homebridge gets the **native helper** with the plugin.
+“Native” means the program is built for the host operating system and CPU.
+The package includes builds for Linux and macOS on x64 and arm64, plus Windows
+on x64. The plugin verifies the helper's hash before using it.
+
+| Task | What runs on the Homebridge host |
+| --- | --- |
+| Protect a live stream | The helper uses libSRTP to encrypt and authenticate live audio, video, and control packets. The plugin sends them to Home. |
+| Start a conversion | The same program launches external FFmpeg under process limits for live viewing or a downloaded recording. FFmpeg converts the media. |
+| Find a saved clip | The plugin handles Blink push messages and Sync Module requests. The helper has no Blink session or network connection. |
+
+A missing or modified helper can prevent video even when FFmpeg works.
+Follow the [media checks](troubleshooting.md#live-video-fails-stutters-or-stops)
+before changing your camera settings. The [release guide](RELEASE.md#native-artifact-preparation-and-qualification)
+describes how each packaged build is tested.
 
 FFmpeg receives validated media through private pipes or an already-open read-only
 descriptor. Session URLs, credentials and SRTP keys are never its command-line
@@ -37,6 +49,8 @@ options or environment variables. The parent owns vendor TLS and HomeKit output
 sockets; only the protection helper receives SRTP keys through private IPC. Child
 diagnostics are bounded and never copied directly into user logs. Keys and media
 still exist in process memory; this does not isolate a compromised Homebridge host.
+
+### First live-view test
 
 For a first live-view test, keep **Current quality (Home chooses)** and the
 default Opus codec. Audio supports mono Opus at 16/24 kHz, PCMA and PCMU at 8 kHz.

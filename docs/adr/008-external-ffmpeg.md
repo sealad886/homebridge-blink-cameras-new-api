@@ -1,6 +1,7 @@
 # ADR-008: Require externally installed FFmpeg
 
-Status: accepted for implementation on 16 November 2026; release qualification pending.
+Accepted November 16, 2026. The 2.x plugin uses this design. Each release
+has its own [qualification and acceptance checks](../RELEASE.md#native-artifact-preparation-and-qualification).
 
 The maintainer requested removal of bundled FFmpeg and accepts an external
 installation requirement. This supersedes ADR-005's choice to link FFmpeg
@@ -11,8 +12,9 @@ parent-owned HomeKit output and generation-retirement requirements remain.
 
 Use an externally installed FFmpeg executable, resolved from the Homebridge
 service PATH or the configured absolute `ffmpegPath`. Validate the executable's
-version and capabilities when media is requested. Keep authentication, discovery,
-snapshots and other non-media controls usable when FFmpeg is unavailable.
+version and capabilities after authenticated camera discovery. When the
+media setup check fails, disable snapshots, live viewing, and HomeKit recording.
+Keep sign-in, discovery, motion, and arming available.
 
 The parent owns Blink networking and feeds validated compressed bytes to FFmpeg
 through private stdin. Completed MP4 clips use an already verified, read-only

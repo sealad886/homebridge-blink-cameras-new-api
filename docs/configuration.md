@@ -3,7 +3,7 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed: 23 November 2026.
+Last reviewed December 14, 2026.
 
 The [UI schema](../config.schema.json) owns selectable settings and validation.
 This guide owns operator explanations and examples; advanced runtime-only fields
@@ -205,9 +205,8 @@ Completed Blink clips are offered through their respective existing Home camera
 accessories after download and preparation. No replay accessory or live-feed
 replacement is needed. Existing accessory identities and pairing are retained.
 
-For a first recording test, start with one camera. The [`2.0.1-alpha.4` prerelease](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1-alpha.4)
-adds per-camera clip catch-up. If you upgrade from `2.0.0`, keep your
-current configuration and pairing. The settings and defaults are the same.
+Start with one camera. Stable 2.0.1 and the 2.0.2 beta support per-camera
+clip queues. You can keep your pairing and existing 2.0.0 settings.
 
 1. In Blink, arm the system and enable motion detection for the camera. Trigger
    a new event and play the finished clip from **Local Storage** in the Blink app.
@@ -244,8 +243,7 @@ Verify each camera's recording and alert settings individually.
 
 ### Clip matching and scheduling
 
-Starting in `2.0.1-alpha.4`, each authenticated native motion alert schedules a
-check for that camera. The ordinary check picks up eligible, completed clips up
+Each authenticated native motion alert schedules a check for that camera. The ordinary check picks up eligible, completed clips up
 to the job age limit that were captured during the current recording permission
 period. It downloads the oldest eligible clip first and can queue downloaded
 clips during an active HomeKit transfer. The shared Blink command queue admits
@@ -258,8 +256,12 @@ its case-sensitive ASCII-alphanumeric compacted form, as observed in USB catalog
 Overlapping raw/compacted names across any discovered cameras in the same
 account/network/Sync Module are rejected, including cameras excluded from HSV.
 Display aliases, partial names and invented URL filenames are not camera identity.
+
 The first lookup uses `initialDelaySeconds`, which defaults to 60 seconds.
-The plugin checks both sides of the alert timestamp within `matchToleranceSeconds`.
+Changing this delay moves the lookup without changing the times that match.
+
+Starting with **2.0.2-beta.2**, the plugin leaves Blink’s notification preference alone.
+It checks both sides of the alert timestamp within `matchToleranceSeconds`.
 For an earlier clip to end the search, it must be the only new candidate that
 could have finished before the alert, based on the clip length reported by Blink.
 The plugin uses five seconds when that length is unavailable. It requires a
@@ -306,7 +308,7 @@ in iCloud; verify actual saved playback during setup.
 | `retryIntervalSeconds` | `5` | Integer 1–300; local missing-clip retry delay |
 | `maxRetries` | `10` | Integer 0–100. Retries after the first attempt. Set to zero to disable reoffers after an unrequested timeout. |
 | `matchToleranceSeconds` | `15` | Integer 0–300. Maximum timestamp difference between a matching clip and the alert. |
-| `catalogRefreshSeconds` | `60` | Integer 0–3600. Minimum spacing between routine catalog preparations for one Sync Module. Use 0 to remove routine spacing. |
+| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module. Integer 60–3600 on stable 2.0.1, or 0–3600 in the 2.0.2 beta. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Expires jobs and limits the age of clips eligible for catch-up. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |
@@ -323,8 +325,9 @@ recording is not proof of the same event. Do not use clip duration as an assumed
 timestamp offset. See [missing-recording checks](troubleshooting.md#motion-arrives-but-no-home-recording-appears).
 
 Missing-clip retries can reuse a completed catalog or wait for routine spacing.
-At zero, the missing-clip retry delay and Sync Module command ownership still
-apply. After a provider refusal or a completed busy command, the cooldown starts
+In the beta, setting **Minimum Catalog Refresh Interval** to zero removes routine
+spacing. It can increase requests to the Sync Module. The missing-clip retry
+delay and command limits still apply. After a provider refusal or a completed busy command, the cooldown starts
 at the greater of 60 seconds or the configured refresh interval. Repeated busy
 commands increase that delay up to four times the starting value. An uncertain
 provider operation temporarily excludes replacement requests within a fixed local

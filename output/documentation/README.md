@@ -46,7 +46,10 @@ Ongoing publishing is automatic after normal source review and merge.
 
 Documentation publication does not build native protection helpers, run application install
 scripts, change an installed Homebridge instance, or publish an npm package. The
-plugin's separate release procedure remains in [the release guide](../../docs/RELEASE.md).
+plugin's separate release procedure remains in [the release guide](../../docs/RELEASE.md#documentation-publication).
+The README also appears on GitHub and in the npm package. Use absolute links
+to public guides there and in the packaged migration guide. The renderer
+converts links to known public chapters into local navigation for offline use.
 
 ## Build and verify locally
 

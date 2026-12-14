@@ -1,6 +1,6 @@
 # Blink Debug Logging Specification
 
-Last reviewed: 13 November 2026.
+Last reviewed December 14, 2026.
 
 This spec defines bounded operational diagnostics for authentication, HTTP, and streaming while protecting sensitive data.
 
@@ -17,6 +17,24 @@ This spec defines bounded operational diagnostics for authentication, HTTP, and 
 - **error**: Unexpected HTTP failures and camera/stream failures. HTTP diagnostics
   retain method, redacted URL, numeric status, and a bounded failure category.
 - **debug**: Additional polling/transport diagnostics and bounded media detail when enabled. Debug output remains bounded and excludes state and payload dumps.
+
+## Status polling and recovery
+
+Read the Blink plugin entries in the existing Homebridge log. A change to
+global logging is unnecessary for these messages.
+
+| Message | Interpretation |
+| --- | --- |
+| `Blink network unavailable during startup` | The 2.0.2 beta will retry discovery using the stored session. |
+| `Blink polling degraded` | The first failed status check starts a count. From 2.0.2-beta.1, the warning includes a redacted category such as `dns`, `timeout`, or `socket`. |
+| `Blink outage confirmed` | After discovery, three consecutive failed polling cycles have made Blink unavailable in Home. |
+| `Blink outage recovered` | Connectivity returned after a confirmed outage. The message includes elapsed time and the failed cycle count. |
+
+The words “recording outage start” in the polling warning mean the plugin is
+saving the time of the first failure. They say nothing about camera recording.
+A successful poll clears the count even when the outage never reached the
+confirmation threshold. A category identifies the failed operation but cannot
+pinpoint the router, ISP, or Blink service as the cause.
 
 ## Camera and HomeKit State
 
@@ -136,9 +154,11 @@ Camera names are sanitized and bounded; opaque process-local flow labels connect
 handoffs without exposing provider event identifiers. Logging failures cannot
 change acquisition, persistence or delivery ownership.
 
-Preparation warnings include a fixed stage (`configuration`, `input`, `output`,
-`closure` or `validation`) and, when available, an allowlisted native worker
-failure code, for example `phase=output worker=DECODE`. Raw FFmpeg stderr and
+Preparation warnings include a fixed stage (`admission`, `configuration`, `input`,
+`output`, `closure`, or `validation`) and can include an allowlisted error code.
+For example, `phase=configuration worker=EXTERNAL_FFMPEG` points to FFmpeg setup.
+`phase=admission deadline=exceeded` means the clip exhausted its time waiting
+for a conversion slot. Raw FFmpeg stderr and
 arbitrary exception messages remain excluded. These codes distinguish local
 conversion failures from missing clips and Home recording policy suppression.
 

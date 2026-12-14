@@ -2,10 +2,10 @@
 
 Date: 9 November 2026
 
-Status: implemented locally; host verification and independent review passed.
-An owned receiver has received a fresh native motion event. Full installed-plugin
-and physical HomeKit acceptance remain separate gates in the
-[evidence ledger](../plans/event-driven-hsv-redesign.md).
+The original host tests and independent review passed. An owned receiver
+received a fresh native motion event. The [original evidence ledger](../plans/event-driven-hsv-redesign.md)
+records that checkpoint. For the current media backend see [ADR-008](008-external-ffmpeg.md).
+The [release guide](../RELEASE.md) covers installed-package and physical acceptance.
 This supersedes the motion polling decision in [ADR-002](002-motion-detection.md).
 
 ## Problem and evidence
@@ -31,14 +31,9 @@ records the actual JADX/DEX evidence and limitations. REA's Android operation wa
 unavailable because the caller-supplied JADX MCP JAR was not configured; no
 successful REA Android Evidence IDs are claimed.
 
-The beta integrates current main's secure live-view runtime, settings and verified
-native packaging before publication. Finite downloaded MP4 input is a closed mode
-of the same private codec worker; previous worker artifacts are rejected. The
-original stable-based component test results remain separately identified.
-
-The working Pi remains on 0.10.0. Source development and these documents do not
-install a candidate, restart Homebridge or authorize speculative camera/storage
-recovery commands. Operational tests need their own recorded scope and evidence.
+The original beta used a bundled codec worker and was developed while the
+test host ran 0.10.0. Its test results apply to that implementation. The 2.x
+plugin uses external FFmpeg. Operational tests need their own scope and evidence.
 
 ## Decision and canonical owners
 
@@ -54,7 +49,7 @@ flowchart LR
   Q --> C[Shared account command admission]
   C --> B[Official native-storage workflow]
   B --> F[Private completed video]
-  F --> W[Finite private-worker preparation]
+  F --> W[External FFmpeg prepares the completed clip]
   W --> R[Internal recording trigger]
   W --> H[Camera recording delegate]
   R --> K[Home hub]
@@ -72,7 +67,7 @@ local conversion callback into provider acquisition.
 | Exact preparation/status/result protocol and durable operation receipt | `NativeStorageOwner` |
 | Account-wide admission for storage, controls and manual Live View | Existing `BlinkApi` command queue and combined remote-operation ownership |
 | Scoped persistence and composition with discovered devices | `NativeRecordingRuntime`, using the existing owner-only JSON writer |
-| Finite local conversion and Home transport lifecycle | `native-recording-preparation.ts`, canonical private codec worker, `NativeRecordingDelegate` |
+| Finite local conversion and Home transport lifecycle | `native-recording-preparation.ts`, external FFmpeg, `NativeRecordingDelegate` |
 | Configured policy and HomeKit service assembly | `native-recording-config.ts`, platform and existing `MotionBase` |
 
 These boundaries retain different necessary lifetimes: Google transport,
@@ -195,10 +190,10 @@ A local expiry never completes an accepted remote operation.
 
 Reuse an already completed scoped catalog for a positive match. A missing retry
 must respect the separate per-module catalog preparation cooldown, default
-60 seconds. Five-second eligibility is not permission to prepare a new manifest
-every five seconds. The cooldown is conservative policy, not a measured vendor
-rate limit. An explicit catalog or selected-clip POST refusal applies the same
-per-module deferral before another attempt, including a cached positive match.
+60 seconds. The 2.0.2 beta allows zero routine spacing. Even then, an
+explicit refusal or completed busy command defers further attempts for the
+module. See [queue timing and storage](../configuration.md#queue-timing-and-storage)
+for the independent retry delay, backoff, and operation lease.
 Clip deduplication uses account/module/clip/native-camera/capture
 identity independently of changing manifest IDs. Compare the original timestamps
 within the configured tolerance in both directions. For an earlier clip, require
@@ -274,14 +269,11 @@ supported.
 
 ## Finite local media and Home privacy
 
-Validate and read the completed private file through its owned descriptor, then
-feed bounded MP4 bytes to the canonical packaged codec worker. Its finite mode
-uses a closed seekable memory input after END; it accepts no filename, provider
-URL or protocol-opening capability. H.264/AAC-LC output is validated as finite
-fMP4 with contiguous keyframe fragments and bounded output/deadlines. Protocol 4
-requires newly built, source-bound workers rather than previous artifacts.
-The development lock selects Homebridge 1.11.1 / HAP 0.14.0; the running Pi's
-newer Homebridge/Node environment is a separate runtime qualification.
+Validate the completed private MP4 and pass an open, read-only descriptor
+to external FFmpeg through the [guarded launcher](008-external-ffmpeg.md).
+The plugin checks the finite fragmented MP4 output before offering it to Home.
+The former bundled worker's protocol and qualification receipts apply only to
+that historical implementation.
 
 HAP's [0.14.0 recording delegate](https://github.com/homebridge/HAP-NodeJS/blob/v0.14.0/src/lib/controller/CameraController.ts#L200-L307)
 accepts initialization and media packets, not a URL/file-import command. Announce

@@ -18,6 +18,8 @@ optional native-clip recording in Apple Home.
 | Connect or recover a Blink session | [Sign-in and account verification](authentication.md) |
 | Choose cameras, names, snapshots and recording options | [Configuration](configuration.md) |
 | Verify a first saved Home clip | [Recording setup checklist](configuration.md#recording-setup-checklist) |
+| Understand the included helper and external FFmpeg | [Media requirements and responsibilities](streaming.md#what-the-included-helper-does) |
+| Interpret a polling warning after Wi-Fi returns | [Status polling and recovery](debug_logging_spec.md#status-polling-and-recovery) |
 | Tune live viewing and sound | [Streaming](streaming.md) |
 | Upgrade an older installation | [One-time migration](native-recording-config-migration.md) |
 | Diagnose a missing clip or connection | [Troubleshooting](troubleshooting.md) |
@@ -40,7 +42,7 @@ This map assigns one owner to each maintained topic. Update that owner first;
 use links elsewhere instead of copying procedures, settings tables or release
 decisions.
 
-Last reviewed: 16 November 2026.
+Last reviewed December 14, 2026.
 
 ## Current guides and sources
 
@@ -72,8 +74,8 @@ Last reviewed: 16 November 2026.
 
 Package engines, runtime source, tests and CI remain the executable authority.
 Prose must describe the revision it accompanies without claiming unverified
-provider, device or platform acceptance. The root README uses repository URLs for
-extended guides because `docs/` is not included in the current npm package.
+provider, device or platform acceptance. The root README links to published pages and repository files because the npm
+package includes the migration guide but omits the rest of `docs/`.
 
 ## Evidence, proposals and history
 
@@ -106,7 +108,7 @@ Generated files under `api-contract/` and `graphify-out/` are derived artifacts.
 Regenerate them through their owning tool rather than editing duplicate facts.
 License and third-party notice texts retain their upstream wording.
 
-Latest review: [23 October documentation audit](audits/2026-10-23-documentation-audit.md).
+Historical review · [23 October documentation audit](audits/2026-10-23-documentation-audit.md).
 
 ## Documentation maintenance and validation
 

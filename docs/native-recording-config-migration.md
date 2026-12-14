@@ -1,8 +1,15 @@
 # Native recording configuration migration
 
-[Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
+[Documentation home](https://sealad886.github.io/homebridge-blink-cameras-new-api/) · [How it works](https://sealad886.github.io/homebridge-blink-cameras-new-api/how-it-works/) · [Troubleshooting](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/)
 
-The redesign uses Blink motion push notifications and completed USB clips. Its
+**Moving from stable 2.0.1 to 2.0.2-beta.2 or later in this beta series?**
+Keep your existing camera pairings and settings. The plugin ignores older
+notification timing overrides
+and leaves each camera's current Blink preference unchanged. Before rolling
+back to 2.0.1, return **Minimum Catalog Refresh Interval** to at least 60
+seconds and review any saved overrides. The older version can apply them again.
+
+The plugin uses Blink motion push notifications and completed USB clips. Its
 configuration exposes motion sensors globally or per camera and enables HomeKit
 Secure Video separately for each camera. The timing and cache controls are under
 `nativeRecording`.
@@ -54,11 +61,11 @@ already-canonical Windows configurations need no conversion.
 ## Upgrade from 1.1.0 to 2.0.0
 
 The new media backend requires an external FFmpeg 6.1+ installation with the
-[documented capabilities](streaming.md#packaged-codec-requirements). Install it
+[documented capabilities](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/#packaged-codec-requirements). Install it
 on the Homebridge host before upgrading. Check that the Homebridge service can
 find `ffmpeg`, or set an absolute `ffmpegPath` through Advanced & troubleshooting.
-The packaged helper provides libSRTP protection and guarded launch, without
-FFmpeg codec libraries. Earlier bundled-worker acceptance does not qualify the
+The [included helper](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/#what-the-included-helper-does)
+protects live packets and starts external FFmpeg under process limits. Earlier bundled-worker acceptance does not qualify the
 external executable.
 
 An already-canonical 1.1.0 configuration needs no data conversion for this
@@ -76,7 +83,7 @@ The published 0.10.0 configuration includes retired live-view settings such as
 maps `ffmpegDebug` to `mediaDebug`, maps `audioCodec: "aac-eld"` to `"opus"`, and
 converts `enableMotionPolling` to `exposeMotionDetected`. Valid explicit canonical
 values win. The supported `ffmpegPath` is preserved; verify that it points to an
-installed FFmpeg meeting the [current requirements](streaming.md#packaged-codec-requirements).
+installed FFmpeg meeting the [current requirements](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/#packaged-codec-requirements).
 Unknown fields, other platforms, credentials and current camera
 identities are preserved. It does not enable HSV automatically.
 
@@ -98,7 +105,7 @@ Live streaming, HomeKit recording and bounded, redacted `mediaDebug` logs remain
    installed plugin path in place of the checkout-relative `scripts/` path.
 4. Restart the Blink child bridge. Open settings and confirm an unchanged editor
    remains clean. Verify sign-in, existing accessories and controls, then follow
-   the [per-camera HSV setup](configuration.md#recording-setup-checklist).
+   the [per-camera HSV setup](https://sealad886.github.io/homebridge-blink-cameras-new-api/configuration/#recording-setup-checklist).
 
 Both installed migration script names now use the same combined converter.
 `migrate-secure-media-config.cjs` also defaults to preview and requires `--apply`
@@ -254,14 +261,14 @@ defaults validated by `src/native-recording-config.ts`:
 | `retryIntervalSeconds` | 5 | 1–300 |
 | `maxRetries` | 10 | 0–100 |
 | `matchToleranceSeconds` | 15 | 0–300 |
-| `catalogRefreshSeconds` | 60 | 0–3600 |
+| `catalogRefreshSeconds` | 60 | 0–3600 in the 2.0.2 beta, 60–3600 on stable 2.0.1 |
 | `maxQueuedJobs` | 128 | 1–1024 |
 | `maxJobAgeSeconds` | 900 | 1–86400 |
 | `maxCachedBytes` | 134217728 | 33554432–1073741824 |
 
 All fields are integers. Maximum job age must be greater than the initial delay, leaving a nonempty
 ordinary acquisition window before expiry. Missing clip retries share completed
-catalogs and respect the catalog refresh interval. Zero removes routine catalog
+catalogs and respect the catalog refresh interval. In the beta, zero removes routine catalog
 spacing. Provider refusal and busy-command cooldowns still apply. An unknown
 remote command outcome retains uncertainty within the bounded local lease
 described in the configuration guide, then permits a distinct action after
