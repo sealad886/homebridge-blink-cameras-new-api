@@ -410,6 +410,31 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['first', 'second']);
   });
 
+  it('retains ambiguity from a drained catalog before a later alert refreshes it', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90,
+      catalogRefreshSeconds: 1, retryIntervalSeconds: 60 } });
+    const firstClip = Date.now();
+    const earlierClip = (id: number, offset: number) => ({ ...f.media[0], id,
+      created_at: new Date(firstClip + offset).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/' + id + '/') });
+    f.media.push(earlierClip(102, 30_000));
+    await jest.advanceTimersByTimeAsync(70_000);
+    await f.push(f.notification('first'));
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+
+    // This push was already due when the first catalog was requested.
+    // The newly listed clip lies inside the earlier ambiguous group.
+    f.media.push(earlierClip(103, 20_000));
+    await f.push(f.notification('late', { created_at: new Date(firstClip + 65_000).toISOString() }));
+    await jest.advanceTimersByTimeAsync(1_001);
+    await until(() => f.events.includes('job-retrieved')
+      || f.events.filter(event => event === 'acquisition-missing').length === 2);
+    await until(async () => !(await f.state()).core?.operation);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102, 103]);
+    expect(f.events).not.toContain('job-retrieved');
+    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['first', 'late']);
+  });
+
   it('does not promote an ambiguous backlog as each older row is consumed', async () => {
     const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
     await jest.advanceTimersByTimeAsync(20_000);

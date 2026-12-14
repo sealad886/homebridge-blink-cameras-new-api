@@ -510,7 +510,7 @@ export class NativeRecordingRuntime {
       notBefore: Math.max(0, enabledAt, now - this.options.config.maxJobAgeMs), notAfter: now });
     const wake = this.wakes.get(observationKey(event));
     if (all.status !== 'found') {
-      if (wake?.matched && all.status === 'missing') return { status: 'found' as const, clips: [], observed: true, delayed: undefined, ambiguousThrough: undefined };
+      if (wake?.matched && all.status === 'missing') return { status: 'found' as const, clips: [], observed: true, delayed: undefined };
       return all;
     }
     const consumed = this.consumedClipIds();
@@ -526,8 +526,10 @@ export class NativeRecordingRuntime {
         && event.occurredAt - clip.captureTimeMs >= wake.clipLengthMs
         && event.occurredAt - clip.captureTimeMs <= this.options.config.matchToleranceMs) : [];
     const delayed = candidates.length === 1 ? candidates[0].identity : undefined;
-    const ambiguousThrough = candidates.length > 1 ? candidates[candidates.length - 1].captureTimeMs : undefined;
-    return { status: 'found' as const, clips: pending, observed, delayed, ambiguousThrough };
+    // Remember the newest ambiguous capture as soon as this alert sees it.
+    // Even an empty pending list can trigger a refresh that replaces the catalog.
+    if (wake && candidates.length > 1) wake.ambiguousThrough = candidates[candidates.length - 1].captureTimeMs;
+    return { status: 'found' as const, clips: pending, observed, delayed };
   }
 
   private earliest(event: NativeRecordingObservation): number {
@@ -607,9 +609,6 @@ export class NativeRecordingRuntime {
       return { status: 'missing' };
     }
     if (selection.status !== 'found') { this.report(`clip-${selection.status}`, this.observationContext(event, request.attempt)); return { status: 'skipped' }; }
-    // Candidates are in capture order. Draining an ambiguous group cannot
-    // prove a match, but a later catalog can reveal a newer recording.
-    if (selection.ambiguousThrough !== undefined) wake.ambiguousThrough = selection.ambiguousThrough;
     const [match, nextClip] = selection.clips;
     const afterClip: NativeRecordingAcquisitionResult = nextClip ? { status: 'continue', eligibleAt: Date.now() }
       : selection.observed ? { status: 'retrieved' } : { status: 'missing' };
