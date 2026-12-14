@@ -3,11 +3,22 @@
 All notable changes to this project will be documented in this file.
 
 Acceptance notes describe evidence available when each version was prepared,
-not current installation instructions. The [release guide](docs/RELEASE.md)
-owns current promotion requirements; the [hardening ledger](docs/plans/security-hardening.md)
-owns subsequent acceptance and finding dispositions.
+not current installation instructions. The [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md)
+owns current promotion requirements. The [hardening ledger](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/plans/security-hardening.md)
+tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
+
+## [2.0.2-beta.3] - 2026-12-14
+
+### Documentation
+
+- Refresh the illustrated setup, package description, and offline guide.
+  Explain which video tasks use the included helper and which require FFmpeg.
+- Distinguish stable and beta recording settings. Follow a motion event from
+  Blink Local Storage to saved Home playback and interpret connection warnings.
+- Plugin behavior, settings, and retry limits are unchanged from 2.0.2-beta.2.
+  No migration or re-pairing is required for this update.
 
 ## [2.0.2-beta.2] - 2026-12-14
 
@@ -291,7 +302,7 @@ candidate, installed-package and physical acceptance before stable promotion.
   qualifications;
   actual saved Home timeline playback advanced on both tested camera accessories
   on 16 November. Stable artifact verification, installation and observation are
-  recorded separately under the [release guide](docs/RELEASE.md).
+  recorded separately under the [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md).
 - Completed transfer and transport acknowledgement do not establish saved Home
   retention. Recovery cannot invent missing video, override privacy, exceed hard
   resource limits or guarantee that Home/iCloud retains every offer. Verify saved
@@ -717,9 +728,9 @@ candidate, installed-package and physical acceptance before stable promotion.
 
 ### Beta scope and acceptance
 - Publication is blocked by the maintainer's 25 October decision until F05 and F06 are both fixed and their closure criteria verified. The prepared version and passing source tests do not authorize publication while this hold remains active.
-- This minor beta includes the reviewed runtime changes in PR #86 and supersedes the unpublished 0.10.1-beta.0 preparation. Temperature sensing is opt-in. Secure media replaces the external FFmpeg executable and requires explicit migration of retired settings; see the [upgrade guide](docs/streaming.md#upgrade-configuration).
+- This minor beta includes the reviewed runtime changes in PR #86 and supersedes the unpublished 0.10.1-beta.0 preparation. Temperature sensing is opt-in. Secure media replaces the external FFmpeg executable and requires explicit migration of retired settings; see the [upgrade guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/streaming.md#upgrade-configuration).
 - F05/F06 closure remains gated on the final native distribution, integrated secret/connection checks and independent review. The private worker removes media CLI arguments, and the parent enforces the admitted RTSPS subset without a fallback. Opus, PCMA and PCMU replace the former AAC-ELD offer; hardware encoder selection is removed. Talkback remains disabled. The 0.10.0 stable-specific risk disposition does not apply to this beta.
-- Follow the [release guide](docs/RELEASE.md) for exact-registry installation and beta acceptance. Local and hosted tests cover target-state regressions, metadata conversion, sensor lifecycle and fault isolation; they do not establish physical temperature accuracy, Home display, hosted sign-in, offline/recovery behavior or natural token-refresh acceptance for this beta. No Homebridge installation, restart or pairing is included in publication.
+- Follow the [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md) for exact-registry installation and beta acceptance. Local and hosted tests cover target-state regressions, metadata conversion, sensor lifecycle and fault isolation; they do not establish physical temperature accuracy, Home display, hosted sign-in, offline/recovery behavior or natural token-refresh acceptance for this beta. No Homebridge installation, restart or pairing is included in publication.
 
 ## [0.10.0] - 2026-10-23
 
@@ -752,7 +763,7 @@ candidate, installed-package and physical acceptance before stable promotion.
 
 ### Acceptance and limitations
 - Boundary regressions and real synthetic RTP packet checks pass with signed/unsigned local binaries and the unchanged Pi Homebrew binary, including the observed failing identifiers. These do not prove physical Home playback, smoothness or CPU savings.
-- Subsequent installed-RC acceptance confirmed smooth live video and audible audio on two test cameras, STOP/reopen, fresh snapshots with automatic switch reset, and six natural token refreshes on the unchanged runtime. High-bit video/audio SSRC values were accepted by the selected FFmpeg binary. See the [hardening ledger](docs/plans/security-hardening.md) for the dated acceptance disposition; this does not establish universal device compatibility or CPU savings.
+- Subsequent installed-RC acceptance confirmed smooth live video and audible audio on two test cameras, STOP/reopen, fresh snapshots with automatic switch reset, and six natural token refreshes on the unchanged runtime. High-bit video/audio SSRC values were accepted by the selected FFmpeg binary. See the [hardening ledger](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/plans/security-hardening.md) for the dated acceptance disposition; this does not establish universal device compatibility or CPU savings.
 - F05/F06 remain open under the disclosed stable-release residual-risk disposition. This entry does not claim stable publication, secure native-worker integration or comprehensive security closure. Host configuration and installation remain operator-owned.
 
 ## [0.10.0-rc.18] - 2026-10-22
@@ -829,7 +840,7 @@ candidate, installed-package and physical acceptance before stable promotion.
 
 ### Acceptance and limitations
 - RC.11's captured output was 30 fps, not the reported 720p/15 profile. One interruption overlapped a host reboot; another device’s manual snapshot failed a provider network request. These observations do not establish a new codec or Wi-Fi root cause.
-- Operator installation and configuration, physical video/audio/smoothness, snapshots, STOP/reopen and [release acceptance](docs/RELEASE.md) remain required. Issue #52 and F05/F06 remain open. No live Pi configuration or installation is performed by this release.
+- Operator installation and configuration, physical video/audio/smoothness, snapshots, STOP/reopen and [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md) remain required. Issue #52 and F05/F06 remain open. No live Pi configuration or installation is performed by this release.
 
 ## [0.10.0-rc.11] - 2026-10-12
 
@@ -850,7 +861,7 @@ candidate, installed-package and physical acceptance before stable promotion.
 
 ### Acceptance and limitations
 - Open-pipe synthetic startup tests exercise short three-stream bursts and fragmented delivery; installed HAP tests exercise the actual write commit. These do not establish physical playback.
-- Operator installation, fresh Home video/audio, STOP/reopen, automatic snapshot reset and [release acceptance](docs/RELEASE.md) remain required. Issue #52 and F05/F06 remain open.
+- Operator installation, fresh Home video/audio, STOP/reopen, automatic snapshot reset and [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md) remain required. Issue #52 and F05/F06 remain open.
 
 ## [0.10.0-rc.9] - 2026-10-12
 
@@ -873,7 +884,7 @@ candidate, installed-package and physical acceptance before stable promotion.
 
 ### Acceptance
 
-- A current strict provider handshake verifies the peer with the source-backed anchors. This proves TLS authentication, not Home video/audio playback. Fresh installed Home video/audio, STOP/reopen, manual snapshots and [release acceptance](docs/RELEASE.md) remain required.
+- A current strict provider handshake verifies the peer with the source-backed anchors. This proves TLS authentication, not Home video/audio playback. Fresh installed Home video/audio, STOP/reopen, manual snapshots and [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md) remain required.
 - No Pi installation, restart, configuration or global trust changes. F05/F06 remain open; no comprehensive security-resolution claim.
 
 ## [0.10.0-rc.7] - 2026-10-11
@@ -887,7 +898,7 @@ candidate, installed-package and physical acceptance before stable promotion.
 
 - Retain the operator-managed FFmpeg executable and configuration. The pinned Homebridge FFmpeg package is development/CI test tooling only; this plugin does not install a runtime encoder or change host settings.
 - Flush AAC access units individually rather than batching about 384 ms of audio. Synthetic tests authenticate/decrypt dummy SRTP and verify single-AU framing at both advertised sample rates.
-- Actual Pi video/audio, STOP/reopen, manual snapshots and [release acceptance](docs/RELEASE.md) remain required. Synthetic AAC-ELD/Opus RTP tests do not establish physical playback or Pi CPU savings. F05/F06 remain open; no comprehensive security-resolution claim.
+- Actual Pi video/audio, STOP/reopen, manual snapshots and [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md) remain required. Synthetic AAC-ELD/Opus RTP tests do not establish physical playback or Pi CPU savings. F05/F06 remain open; no comprehensive security-resolution claim.
 
 ## [0.10.0-rc.6] - 2026-10-10
 
@@ -926,7 +937,7 @@ candidate, installed-package and physical acceptance before stable promotion.
   Current provider TLS, live video/audio, STOP/reopen and manual refresh require
   verification after installation; local tests do not establish physical parity.
 - F05/F06 remain open. No native worker runtime cutover or complete RTSP authority
-  claim is made. RC promotion follows the [release guide](docs/RELEASE.md), including physical
+  claim is made. RC promotion follows the [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md), including physical
   acceptance, refresh evidence and security disposition. Installation remains operator-owned.
 
 ## [0.10.0-rc.4] - 2026-10-03
@@ -958,7 +969,7 @@ candidate, installed-package and physical acceptance before stable promotion.
   migration and physical HomeKit/provider parity remain unverified. Unsupported
   talkback stays disabled. A refused IMMIS endpoint stops that stream safely.
 - Install through Homebridge only after reviewing these limitations. This runtime
-  change requires renewed [release acceptance](docs/RELEASE.md). No live-device installation is part of this delivery.
+  change requires renewed [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md). No live-device installation is part of this delivery.
 
 ## [0.10.0-rc.3] - 2026-10-03
 
@@ -985,7 +996,7 @@ candidate, installed-package and physical acceptance before stable promotion.
   migration are not included. Unsupported talkback remains disabled.
 - Physical video/audio parity, provider-valid traffic calibration and resource/
   latency measurements remain acceptance gates. This runtime change requires renewed
-  [release acceptance](docs/RELEASE.md).
+  [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md).
 
 ## [0.10.0-rc.2] - 2026-10-02
 
@@ -1010,7 +1021,7 @@ candidate, installed-package and physical acceptance before stable promotion.
   a notification leaves automatic recovery running.
 - Physical notification delivery, concurrent camera operations, and runtime
   recovery remain acceptance gates. This runtime fix requires renewed
-  [release acceptance](docs/RELEASE.md). Historical transport outage cause remains unresolved.
+  [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md). Historical transport outage cause remains unresolved.
 
 ## [0.10.0-rc.1] - 2026-09-28
 
@@ -1037,7 +1048,7 @@ candidate, installed-package and physical acceptance before stable promotion.
 - Improved diagnostics do not establish the cause of earlier transport errors
   whose native error details were not retained.
 - This runtime update requires physical critical-path testing and
-  [release acceptance](docs/RELEASE.md) before stable promotion.
+  [release acceptance](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md) before stable promotion.
 
 ## [0.10.0-rc.0] - 2026-09-28
 
@@ -1074,7 +1085,7 @@ candidate, installed-package and physical acceptance before stable promotion.
 - Blink's interfaces remain private and can change without notice.
 - Registry publication and automated review do not establish live Blink or
   HomeKit acceptance. RC promotion requires physical critical-path
-  testing and attributable observation under the [release guide](docs/RELEASE.md).
+  testing and attributable observation under the [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md).
 
 ## [0.10.0-beta.0] - 2026-09-28
 
@@ -1116,7 +1127,7 @@ candidate, installed-package and physical acceptance before stable promotion.
   establish them uniquely; static workflow recovery is not live acceptance.
 - Beta runtime acceptance still requires private hosted sign-in, logout and
   relogin, offline recovery, attributable observation and natural
-  token refresh evidence under the [release guide](docs/RELEASE.md).
+  token refresh evidence under the [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md).
 
 ## [0.10.0-alpha.2] - 2026-09-20
 

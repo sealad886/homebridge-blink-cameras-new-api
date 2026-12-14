@@ -341,4 +341,17 @@ publishes automatically from `main` through `.github/workflows/docs.yml`.
 This workflow publishes documentation only; package versions, npm publication
 and installed Homebridge hosts keep the release procedures above. See the
 [documentation publication guide](../output/documentation/README.md) for its
-build, validation and rollback procedure.
+build, validation, and rollback procedure.
+
+For a documentation release, check each destination separately.
+
+1. Merge the reviewed Markdown, package metadata, version, and changelog into
+   `main`. Check the repository README and the Pages `build.json` source revision.
+   Open the setup guide, its images, and the offline reader.
+2. To update [the README on npm](https://docs.npmjs.com/about-package-readme-files/),
+   dispatch the normal package workflow on that same `main` commit. Follow
+   the existing release channel and gates even if the runtime is unchanged.
+3. Verify the exact registry version's description, homepage, source commit,
+   and integrity. Compare `package/README.md` in the published tarball with the
+   merged README. Check the versioned listing separately from the default page.
+   A beta must leave the stable `latest` tag in place.

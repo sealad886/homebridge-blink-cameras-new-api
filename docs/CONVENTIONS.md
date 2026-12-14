@@ -47,7 +47,8 @@ owned by [ADR-003](adr/003-blink-command-recovery.md); generation ownership,
 private transport, and confirmed retirement by
 [ADR-004](adr/004-stream-session-ownership.md). Destination and native-worker
 constraints are recorded in
-[ADR-005](adr/005-secure-media-network-feasibility.md) and the
+[ADR-005](adr/005-secure-media-network-feasibility.md),
+[ADR-008](adr/008-external-ffmpeg.md), and the
 [security-hardening ledger](plans/security-hardening.md).
 
 Diagnostics must follow the [logging specification](debug_logging_spec.md).

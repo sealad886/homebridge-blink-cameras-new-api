@@ -2,7 +2,7 @@
 
 [Documentation home](README.md) · [Illustrated setup](../output/articles/set-up-blink-cameras-in-apple-home/index.md) · [Recording checklist](configuration.md#recording-setup-checklist)
 
-Last reviewed 29 November 2026 · Source edition [`2.0.1-alpha.4`](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1-alpha.4) (prerelease).
+Last reviewed December 14, 2026.
 
 Homebridge connects your Blink account to Apple Home. This plugin discovers
 devices, publishes HomeKit accessories, and translates controls and media.
@@ -23,9 +23,10 @@ create a replay camera or replace live viewing.
 
 Live viewing and recording require a separately installed **FFmpeg 6.1 or later**
 with the [required media capabilities](streaming.md#packaged-codec-requirements).
-The package retains a libSRTP-only protection and launch helper; it does not
-bundle FFmpeg codecs. Check the Homebridge service's executable discovery or
-configure `ffmpegPath` before testing video.
+The [included helper](streaming.md#what-the-included-helper-does) protects live
+packets and starts FFmpeg under process limits. The plugin manages Blink
+requests. Check the Homebridge service's PATH or configure `ffmpegPath` before
+testing video.
 
 The plugin's camera-audio setting affects both paths. Home also has a separate
 recording-audio permission. Video-only recording is valid. Live output quality
@@ -40,7 +41,8 @@ flowchart TB
     direction LR
     H[Open camera in Home] --> L[Blink live feed]
     L --> W[External FFmpeg converts media]
-    W --> V[Live video and audio in Home]
+    W --> S[Helper protects live packets]
+    S --> V[Live video and audio in Home]
   end
   subgraph saved[Native recording]
     direction LR
@@ -69,10 +71,12 @@ The normal first lookup starts after 60 seconds. If the triggering clip is still
 being saved, local retries and a per-module catalog cooldown can add delay. The
 ordinary check also picks up older eligible clips from the same camera.
 
-The clip can start before or after the alert. The plugin checks both directions
-within the configured timestamp tolerance. Use the
-[scheduling reference](configuration.md#clip-matching-and-scheduling) when
-investigating a measured mismatch.
+An alert can arrive while Blink is still saving a clip or after it finishes.
+Starting with **2.0.2-beta.2**, the plugin leaves notification timing alone. It compares
+the camera and timestamps in the catalog with the alert. If a single earlier
+clip qualifies and downloads successfully for this alert, the plugin can
+finish without another catalog request. A missing or ambiguous match can
+still trigger retries. See [clip matching and scheduling](configuration.md#clip-matching-and-scheduling).
 
 After preparation, the plugin offers a finite recording to Home. The hub decides
 whether to request and retain it under your permissions. Its timeline can show
@@ -81,7 +85,7 @@ pre-event recording or arbitrary historical insertion.
 
 ## How recording queues handle overlapping motion
 
-This diagram illustrates per-camera catch-up introduced in `2.0.1-alpha.4`.
+Since stable 2.0.1, each camera can catch up on earlier eligible clips.
 
 ![Corner queues C3 during its C1 transfer, sends C1, C2, and C3 in sequence, and overlaps with Entry’s E1 transfer.](assets/blink-homekit-clip-queues.png)
 
@@ -125,11 +129,9 @@ controls. Recoverable faults may use bounded media repair, including disclosed
 replacement silence when original audio cannot be recovered. Home's audio-off
 permission remains respected.
 
-The alpha improves recovery of interrupted clip indexing and cleanup of old
-temporary media. Recording preparation also tracks source audio timing through
-missing-audio and silence recovery. If a fresh clip still fails, use the
-[acquisition and preparation diagnostics](troubleshooting.md#motion-arrives-but-no-home-recording-appears)
-to identify where it stopped.
+If a fresh Blink clip never appears in Home, follow the
+[acquisition and preparation checks](troubleshooting.md#motion-arrives-but-no-home-recording-appears)
+to locate the last completed step.
 
 ## Know the current limits
 
