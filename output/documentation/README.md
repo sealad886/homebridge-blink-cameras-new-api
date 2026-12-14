@@ -126,9 +126,10 @@ To refresh the original checkout-relative reader in this folder:
 npm --prefix tools/docs run build:offline
 ```
 
-That produces [index.html](index.html). Keep it in the repository because this
-development companion links to local source files and images. The published
-`offline.html` is the portable edition; it embeds its illustrations.
+Open the generated `output/documentation/index.html` in that checkout. It
+references local files and images, so Git ignores it. For a portable copy,
+download the [offline edition](https://sealad886.github.io/homebridge-blink-cameras-new-api/offline.html)
+with embedded illustrations.
 
 ## Recovery and verification
 
