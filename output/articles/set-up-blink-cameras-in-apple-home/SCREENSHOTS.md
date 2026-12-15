@@ -79,3 +79,10 @@ try {
 Review all three images after capture. Stop the preview server and discard the
 temporary capture script when done. Preserve this note's distinction between
 synthetic UI illustrations and physical recording/playback evidence.
+
+## Historical capture
+
+The [recording activity screenshot](images/recording-activity.png) was captured
+on November 16, 2026 with the synthetic `backlog` preset. It shows clip
+preparation and queue pressure in the earlier HomeKit recording screen. The
+current walkthrough uses the three captures listed above.

@@ -1,0 +1,116 @@
+{
+  "baseCommit": "546ee28147920fe4c8c41825ce36cedd9ff867cf",
+  "checks": [
+    {
+      "log": "native/build/hksv-native-tests.log",
+      "logSha256": "d03e6b536aafff46d6c4ba9e316a19c5a98b890f3754a8eec43050615d518d49",
+      "name": "native",
+      "result": "43 tests passed; includes no-EOF AAC watermark failure without incomplete fragment emission"
+    },
+    {
+      "log": "native/build/hksv-ts-real-tests.log",
+      "logSha256": "ac5a5a0e06242663a8467af40ef6e8ffa3c08543b59db0acceb4503258d4f5a5",
+      "name": "workerIpc",
+      "result": "76 tests passed across real-worker IPC, media session and resource-bound suites; worker IPC contributes53"
+    },
+    {
+      "log": "native/build/hksv-dependency-tests.log",
+      "logSha256": "559bc06c3b17954cabd85ef692a9f32745c6928c0321540c6de00bb761b38ce9",
+      "name": "dependencyPackaging",
+      "result": "44 tests passed"
+    },
+    {
+      "log": "native/build/hksv-lint.log",
+      "logSha256": "2349c40e12f9a931c5ce78162950320bb98da18b6ff1bd1441b19ad36f47494f",
+      "name": "lint",
+      "result": "targeted ESLint passed"
+    },
+    {
+      "log": "native/build/hksv-types.log",
+      "logSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "name": "types",
+      "result": "repository tsc --noEmit passed"
+    },
+    {
+      "log": "native/build/hksv-inputs-check.log",
+      "logSha256": "6911938f903e549635f0be7640a35db1917273d5d1df14989b5b54d761dbdd6f",
+      "name": "inputAndImports",
+      "result": "Pinned-prefix API/no-URL-protocol smoke passed; system-only import audit recorded before final recording-only C fixes"
+    }
+  ],
+  "dependencyAssemblyDisabled": true,
+  "dependencyPrefix": "native/build/deps/local-xrtstwpe/prefix",
+  "distribution_ready": false,
+  "independentReview": {
+    "closedFindings": [
+      "Client queued/active/parser recording-buffer disposal",
+      "Recording source timestamp repeat/regression hidden by FPS selection",
+      "Incomplete AAC trailing coverage emitted as complete fragment"
+    ],
+    "reproduction": "Independent90- and120-frame missing-audio-tail repro emits only5 complete fragments, exits AUDIO_DISCONTINUITY, no OUTPUT_END",
+    "reviewer": "hksv_recording_delegate",
+    "scope": "Native mux/client review only; no Apple hub, provider or deployment qualification"
+  },
+  "limitations": [
+    "Only this local macOS arm64 build verified; other four native distribution targets not rebuilt",
+    "No runtime package, corresponding-source archive, publication, Pi install or release staged",
+    "Apple hub/iCloud acceptance and real-provider continuous capture not qualified",
+    "300-second native worker lifetime and128MiB input/64MiB output budgets require explicit generation renewal",
+    "No zero-data-loss claim; bounded backlog or observed discontinuity fails capture",
+    "Source/build receipt is local evidence for dirty working files, not an immutable release artifact"
+  ],
+  "observedAt": "2026-11-01T00:13:49.304481+00:00",
+  "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+  "protocolVersion": 3,
+  "readOnlyIntegrationReview": {
+    "closedFindings": [
+      "Shared feed stop rejection bypassing actual whenClosed retirement proof",
+      "Valid final fragment shorter than1s rejected by recording buffer"
+    ],
+    "files": [
+      "src/accessories/shared-feed.ts",
+      "src/accessories/camera-source.ts",
+      "src/accessories/recording-session.ts",
+      "src/accessories/camera-recording.ts",
+      "src/accessories/recording-buffer.ts"
+    ],
+    "remainingBlockingFindings": [],
+    "reviewer": "hksv_native_feasibility"
+  },
+  "recordingEvidence": [
+    "Complete six-second recording and every individual fragment independently MOV-demuxed and H264 decoded",
+    "AAC-LC mono16/24kHz from AAC and bundled AAC-LATM decoded; video source timestamps preserved",
+    "Audio-disabled source with AAC emits no audio track",
+    "Missing audio, source video gap and total audio/video fragment duration overflow fail explicitly",
+    "Recording IPC2MiB complete-frame handling, sequence/keyframe/duration checks,16MiB queue bounds, consumer abort and drain verified",
+    "Repeated or regressing source video timestamps fail before FPS downsampling",
+    "Audio sample fixture duration follows video clock; each fragment waits for AAC coverage within two AAC frames plus2ms",
+    "Audio hold bounded by64 packets/1MiB/1s source time; corrupted audio tail rejected before provider EOF with a three-second test assertion",
+    "Recording callback media erased after consumption and immediately on STOP; queued/partial-frame erasure independently inspected"
+  ],
+  "schemaVersion": 1,
+  "sourceSha256": {
+    "__tests__/media-worker.test.ts": "42a78f5f2434977903fcb70bc2f82e39fc6695640f0cdaf1c8b75189d40866f7",
+    "native/Makefile": "9b7fa4f7781cef3341358b7d51638ec8b27f575bc3df6d22c016065369fc4b74",
+    "native/audio.inc": "88877e6e129943e82fc9621b847fe8cb340242ce436ab561fe5232c6086eb777",
+    "native/dependencies/check-inputs.c": "fa791d517c0693b3e35cf1a75f34b50236c75c02a44c7df77f08587e520108c0",
+    "native/dependencies/package.py": "ce205125208e68baa701b72e567bd12f31ccc8cbb758d917d1130643d8886123",
+    "native/dependencies/prepare.py": "7ec03b5cb95bbbe964be55993c7d46f824b16d373f8435a0eeb457a3589a2d55",
+    "native/dependencies/test_package.py": "bdd22c376d83b5899f93eac17345b992723657b9abbff5fc25db8382b4108a5d",
+    "native/dependencies/test_prepare.py": "ff4b1c89c171a060f40098e1b8cd7c314e7dce46ea10f952b1da9ab5ad34040f",
+    "native/output.inc": "b76e656f1cef2265852726d35f4e0cf25c0eeb5fc1c7f2bdd9ff7d3ac499bfd5",
+    "native/protection.inc": "79afb10696448af99fe6cf44fda83cd76cfc5bda4daac90be55b116b34bd03d1",
+    "native/protocol.h": "400de1808d9df8592511c5928a3021178cd320c6d6f9f323bea9008b0d2a12f7",
+    "native/recording.inc": "e68b2a554fe9ce5bd9c93a228cf56db2b96c64f9527ceea22a0d596fab1f2bfa",
+    "native/tests/audio-capabilities.c": "605de09c05c1a8f3b609a216c8573fee1c78c4fcc4988e012ed48f23341154f5",
+    "native/tests/check-recording.c": "e26305aad58eefb2859ff5ca9925c50f6cc127efc0d720b4cfafa98ca44ef00f",
+    "native/tests/fixture.c": "c9afb27b09c4c2e238231eb918755c915ecfb25e34b84f796719d212b2dc1c61",
+    "native/tests/test_worker.py": "39d6148cd30596e26560c6e2d854b0e8f6814860529a14aeb5db4930e34238a6",
+    "native/worker.c": "ea2ceb51fcfe491e829595780fef835f508abc1f19dcd14cb304fd8a248c60fb",
+    "src/accessories/media-worker.ts": "30a60c9e10576262eeac79711634e9430e5a24750739ba1f59040e258c88f487"
+  },
+  "target": "darwin-arm64",
+  "workerPath": "native/build/blink-codec-worker",
+  "workerSha256": "8c2bb3c0fdf1f12b8c8b7c73fe21df3182593bdcd53f05b3f63ff7d8d49ebe0b",
+  "workingTreeSource": true
+}
