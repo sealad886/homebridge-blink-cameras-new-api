@@ -111,7 +111,7 @@ interface CameraScan {
   snapshot?: CatalogSnapshot;
   backlog?: { sequence: number; selection: Selection };
   followUp?: boolean;
-  downloaded?: boolean;
+  latestDownloadedAt?: number;
 }
 const MIN_MODULE_REFUSAL_BACKOFF_MS = 60_000;
 const MAX_STATE_BYTES = 4 * 1024 * 1024;
@@ -562,6 +562,11 @@ export class NativeRecordingRuntime {
       if (moduleId === CLOUD && !listing.selections.has(job.observation.cameraId)) continue;
       wake.snapshot = listing;
       wake.backlog = undefined;
+      // Freeze the USB selection before another camera can evict consumed identities.
+      const device = this.cameras.get(job.observation.cameraId);
+      if (listing.catalog && device && !listing.selections.has(job.observation.cameraId)) {
+        this.catalogSelection(job.observation, device, wake);
+      }
     }
   }
 
@@ -728,14 +733,14 @@ export class NativeRecordingRuntime {
       if (match) clips.shift();
       if (clips.length || !fresh) return { status: 'continue', eligibleAt: Date.now(), scanStartedAt: cached.startedAt };
       // Only an empty scan or a backlog entirely before the alert merits a second look.
-      if ((!match || match.captureTimeMs < request.latestAlertAt) && !wake.followUp && request.attempt <= this.options.config.maxRetries) {
+      if ((wake.latestDownloadedAt ?? -Infinity) < request.latestAlertAt && !wake.followUp && request.attempt <= this.options.config.maxRetries) {
         wake.followUp = true;
         wake.snapshot = undefined;
         wake.minSequence = this.sequence + 1;
         wake.dueAt = Date.now() + this.options.config.retryIntervalMs;
         return { status: 'missing' };
       }
-      return { status: wake.downloaded ? 'retrieved' : rejected ? 'skipped' : 'empty' };
+      return { status: wake.latestDownloadedAt !== undefined ? 'retrieved' : rejected ? 'skipped' : 'empty' };
     };
     if (!match) return advance();
     if (!this.hasDownloadCapacity()) return { status: 'deferred' };
@@ -792,7 +797,7 @@ export class NativeRecordingRuntime {
     this.pendingClipIndexes.set(asset.reference, asset);
     await this.commit(next => this.indexClip(next, asset));
     this.pendingClipIndexes.delete(asset.reference);
-    wake.downloaded = true;
+    wake.latestDownloadedAt = Math.max(wake.latestDownloadedAt ?? -Infinity, match.captureTimeMs);
     this.cacheBytes += asset.bytes;
     this.report('downloaded', this.observationContext(event, request.attempt));
     if (!allowed()) await this.removeOwnedAsset(asset);

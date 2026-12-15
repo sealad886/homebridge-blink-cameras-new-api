@@ -570,6 +570,48 @@ describe('native recording FIFO', () => {
       .toEqual([['corner', 'module-1'], ['entry', 'module-2']]);
   });
 
+  it('restores a coalesced follow-up past the first alert expiry within the later alert window', async () => {
+    const start = Date.now();
+    const options = { initialDelayMs: 0, maxJobAgeMs: 60_000, retryIntervalMs: 5_000, maxRetries: 1 };
+    const first = setup({ ...options, earliestAcquisitionAt: () => start + 59_000 });
+    first.acquire.mockResolvedValueOnce({ status: 'missing' });
+    await first.coordinator.observe(event('first', { occurredAt: start }));
+    await jest.advanceTimersByTimeAsync(50_001);
+    const latest = start + 50_000.5;
+    await first.coordinator.observe(event('later', { occurredAt: latest }));
+    await jest.advanceTimersByTimeAsync(8_999);
+
+    expect(first.acquire).toHaveBeenCalledTimes(1);
+    expect(first.acquire.mock.calls[0][0].latestAlertAt).toBe(latest);
+    const saved = first.coordinator.snapshot();
+    expect(saved.queue).toEqual([expect.objectContaining({ deadline: latest + 60_000, eligibleAt: start + 64_000 })]);
+    await first.coordinator.stop();
+    const restored = setup({ ...options, restoredState: saved });
+    await jest.advanceTimersByTimeAsync(5_000);
+
+    expect(restored.acquire).toHaveBeenCalledTimes(1);
+    expect(restored.acquire.mock.calls[0][0]).toMatchObject({ attempt: 2, latestAlertAt: latest });
+    expect(restored.coordinator.snapshot().queue).toEqual([]);
+  });
+
+  it('keeps a deferred group deadline fixed when new motion becomes due', async () => {
+    const start = Date.now();
+    let readyAt = start;
+    const f = setup({ initialDelayMs: 0, maxJobAgeMs: 60_000, earliestAcquisitionAt: () => readyAt });
+    f.acquire.mockResolvedValueOnce({ status: 'deferred' });
+    await f.coordinator.observe(event('first'));
+    await f.coordinator.observe(event('second'));
+    await jest.advanceTimersByTimeAsync(0);
+
+    readyAt = start + 5_000;
+    await jest.advanceTimersByTimeAsync(1_000);
+    await f.coordinator.observe(event('new'));
+    await jest.advanceTimersByTimeAsync(4_010);
+
+    expect(f.acquire.mock.calls.map(([request]) => [request.observation.eventId, request.expiresAt]))
+      .toEqual([['first', start + 60_000], ['first', start + 60_000], ['new', start + 61_000]]);
+  });
+
   it('rejects replay-origin or unknown-module observations', async () => {
     const { coordinator, acquire } = setup();
     expect(await coordinator.observe(event('replay', { source: 'replay' as 'provider' }))).toBe('invalid');

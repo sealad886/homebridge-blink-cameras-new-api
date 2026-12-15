@@ -41,7 +41,7 @@ export interface NativeRecordingAcquisition {
   expiresAt: number;
   moduleId: string;
   observation: NativeRecordingObservation;
-  /** Newer merged alerts affect the late-clip check, never the original deadline. */
+  /** Newest alert covered by this scan. */
   latestAlertAt: number;
   /** One-based availability attempt. */
   attempt: number;
@@ -272,7 +272,7 @@ export class NativeRecordingCoordinator {
   }
 
   private deadline(job: NativeRecordingJob): number {
-    return Math.min(job.deadline ?? Infinity, job.observation.occurredAt + this.maxJobAgeMs);
+    return Math.min(job.deadline ?? Infinity, (job.latestAlertAt ?? job.observation.occurredAt) + this.maxJobAgeMs);
   }
 
   private operationExpiry(now = Date.now()): number {
@@ -329,15 +329,17 @@ export class NativeRecordingCoordinator {
       this.schedule();
       return;
     }
-    // New alerts arriving after the intent is saved retain their own scan.
+    // Once grouped, even deferral cannot reopen the group and extend its deadline.
     const coalesced: NativeRecordingJob[] = [];
-    if (!job.attempts && job.scanStartedAt === undefined) {
+    if (!job.attempts && job.scanStartedAt === undefined && job.latestAlertAt === undefined) {
       for (let i = this.queue.length - 1; i > 0; --i) {
         const other = this.queue[i];
-        if (!other.attempts && other.scanStartedAt === undefined && other.eligibleAt <= Date.now()
+        if (!other.attempts && other.scanStartedAt === undefined && other.latestAlertAt === undefined && other.eligibleAt <= Date.now()
           && other.observation.cameraId === job.observation.cameraId && other.observation.moduleId === job.observation.moduleId
           && other.cameraGeneration === job.cameraGeneration
           && (this.options.canCoalesce?.(job.observation, other.observation) ?? true)) {
+          // The shared scan still owes the later alert its original availability window.
+          job.deadline = Math.max(this.deadline(job), this.deadline(other));
           job.latestAlertAt = Math.max(job.latestAlertAt ?? job.observation.occurredAt, other.latestAlertAt ?? other.observation.occurredAt);
           coalesced.push(...this.queue.splice(i, 1));
         }
@@ -479,7 +481,7 @@ export class NativeRecordingCoordinator {
     for (const job of saved.queue) {
       if (!this.validObservation(job.observation) || !this.moduleIds.has(job.observation.moduleId)
         || (job.deadline !== undefined && (!Number.isFinite(job.deadline) || job.deadline <= job.observation.occurredAt))
-        || (job.latestAlertAt !== undefined && (!Number.isSafeInteger(job.latestAlertAt) || job.latestAlertAt < job.observation.occurredAt
+        || (job.latestAlertAt !== undefined && (!Number.isFinite(job.latestAlertAt) || job.latestAlertAt < job.observation.occurredAt
           || (job.deadline !== undefined && job.latestAlertAt >= job.deadline)))
         || (job.scanStartedAt !== undefined && (!Number.isSafeInteger(job.scanStartedAt) || job.scanStartedAt < 0))
         || !Number.isFinite(job.eligibleAt) || !Number.isInteger(job.attempts) || job.attempts < 0 || job.attempts > 101

@@ -321,15 +321,55 @@ describe('native recording runtime composition', () => {
     const first = f.notification('old');
     await jest.advanceTimersByTimeAsync(1_000);
     await f.push(first);
-    await f.push(f.notification('new'));
+    const latest = f.notification('new');
+    await f.push(latest);
     await until(async () => f.events.includes('job-coalesced') && f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-    expect((await f.state()).core?.queue[0].deadline).toBe(first.receivedAt + 900_000);
+    expect((await f.state()).core?.queue[0].deadline).toBe(latest.receivedAt + 900_000);
     f.media.push({ ...f.media[0], id: 102, created_at: new Date(Date.now()).toISOString(),
       media: f.media[0].media.replace('/request/101/', '/request/102/') });
     await jest.advanceTimersByTimeAsync(2_000);
     await until(() => f.events.includes('job-retrieved'));
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
+  });
+
+  it.each(['cam2sm_motion', 'cloud_motion'])('checks for a delayed %s clip after rejecting a newer candidate', async event_type => {
+    const f = await setup({ mediaDeviceType: 'catalina', config: {
+      initialDelaySeconds: 0, catalogRefreshSeconds: 0, retryIntervalSeconds: 2, maxRetries: 1 } });
+    await jest.advanceTimersByTimeAsync(1_000);
+    const at = Date.now();
+    const row = (id: number, time: number) => ({ ...f.media[0], id, created_at: new Date(time).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/' + id + '/') });
+    if (event_type === 'cam2sm_motion') {
+      const rejected = row(102, at);
+      f.media.push(rejected);
+      f.transport.validateMediaUrl.mockImplementation(location => {
+        if (location === rejected.media) throw new BlinkOperationNotStartedError('invalid-native-route');
+        return location;
+      });
+    } else {
+      const older = { cameraId: 'camera:40', recordedAt: at - 1_000, location: '/older', mediaId: '101' };
+      f.client.listCloudRecordings
+        .mockResolvedValueOnce({ clips: [older, { ...older, recordedAt: at, location: '/rejected', mediaId: '102' }], incomplete: false })
+        .mockResolvedValueOnce({ clips: [{ ...older, recordedAt: at, location: '/delayed', mediaId: '103' }], incomplete: false });
+      const download = f.client.downloadCloudRecording.getMockImplementation()!;
+      f.client.downloadCloudRecording.mockImplementation((device, clip, directory, options) => clip.mediaId === '102'
+        ? Promise.reject(new BlinkHttpError('clip unavailable', 404, '', '/rejected', 'GET'))
+        : download(device, clip, directory, options));
+    }
+
+    await f.push(f.notification('motion', { event_type }));
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    expect((await f.state()).consumed).toHaveLength(1);
+    f.media.splice(1, 1, row(103, at));
+    await jest.advanceTimersByTimeAsync(2_000);
+    await until(() => f.events.includes('job-retrieved'));
+
+    expect((await f.state()).consumed.map(identity => {
+      const parts = JSON.parse(identity);
+      return event_type === 'cam2sm_motion' ? parts[3] : Number(parts[5]);
+    })).toEqual([101, 103]);
     expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
   });
 
@@ -541,6 +581,39 @@ describe('native recording runtime composition', () => {
     expect(identities).toHaveLength(2_048);
     expect(identities).not.toContain(expired);
     expect(identities).toContain(stillRecent);
+  });
+
+  it('skips a consumed USB clip at a pinned cutoff even after its identity is evicted', async () => {
+    const config = { initialDelaySeconds: 0, maxJobAgeSeconds: 10, maxRetries: 0 };
+    const owner = await setup({ secondCamera: true, config });
+    await owner.runtime.stop();
+    const saved = await owner.state(), boundary = Date.now();
+    const consumedCorner = JSON.stringify([10, 20, 30, 102, 'Corner native name', boundary]);
+    saved.consumed = [consumedCorner, ...Array.from({ length: 2_047 }, (_, index) =>
+      JSON.stringify([10, 20, 30, index + 1_000, 'Entry native name', index === 0 ? boundary - 1 : boundary + 10_000]))];
+    await writeOwnerOnlyJsonFile(path.join(owner.runtime.directory, 'state.json'), saved);
+    const f = await setup({ secondCamera: true, config });
+    const gate = deferred<void>();
+    const download = f.transport.downloadMedia.getMockImplementation()!;
+    f.transport.downloadMedia.mockImplementationOnce(async (location, options) => {
+      await gate.promise;
+      return download(location, options);
+    });
+    await jest.advanceTimersByTimeAsync(10_000);
+    f.media[0].created_at = new Date(Date.now()).toISOString();
+    f.media.push({ ...f.media[0], id: 102, device_name: 'Corner native name', created_at: new Date(boundary).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    try {
+      await f.push(f.notification('entry'));
+      await f.push(f.notification('corner', { camera: '41' }));
+      await until(() => f.transport.downloadMedia.mock.calls.length === 1);
+      await jest.advanceTimersByTimeAsync(1_000);
+    } finally { gate.resolve(); }
+    await until(async () => !(await f.state()).core?.queue.length);
+
+    expect((await f.state()).consumed).not.toContain(consumedCorner);
+    expect(f.transport.downloadMedia.mock.calls.map(([location]) => location)).toEqual([f.media[0].media]);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
   });
 
   it('restores an exhausted real receiver on explicit retry without rebinding or losing durable ownership and acknowledgments', async () => {
@@ -1212,7 +1285,7 @@ describe('native recording runtime composition', () => {
   });
 
   it('ends an unsupported clip URL before dispatch and allows another camera to use the catalog', async () => {
-    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0 } });
+    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0, maxRetries: 0 } });
     f.media.push({ ...f.media[0], id: 102, device_name: 'Corner native name',
       media: '/api/v1/accounts/10/networks/20/sync_modules/30/local_storage/manifest/91/clip/request/102/' });
     f.transport.validateMediaUrl.mockImplementationOnce(() => { throw new BlinkOperationNotStartedError('invalid-native-route'); });
@@ -1232,7 +1305,7 @@ describe('native recording runtime composition', () => {
   });
 
   it('waits for a fresh listing before retrying a terminally rejected USB clip on later motion', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0 } });
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 0 } });
     f.transport.downloadMedia.mockRejectedValueOnce(new OperationTimeoutError());
     await f.push(); await jest.advanceTimersByTimeAsync(0);
     await until(async () => f.events.includes('download-invalid-media') && !(await f.state()).core?.operation);
