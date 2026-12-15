@@ -2,7 +2,7 @@
 
 [Documentation home](README.md) · [Illustrated setup](../output/articles/set-up-blink-cameras-in-apple-home/index.md) · [Recording checklist](configuration.md#recording-setup-checklist)
 
-Last reviewed December 14, 2026.
+Last reviewed December 15, 2026.
 
 Homebridge connects your Blink account to Apple Home. This plugin discovers
 devices, publishes HomeKit accessories, and translates controls and media.
@@ -14,7 +14,7 @@ permissions and recording history.
 | Use | What starts it | Video source | What to expect |
 | --- | --- | --- | --- |
 | **Live viewing** | Open a camera in Home | An explicit Blink live feed, converted by externally installed FFmpeg | View the camera now. Opening a feed can wake the camera and use battery. |
-| **HomeKit recording** | A motion push schedules work for a recording-enabled camera | A completed native Sync Module USB motion clip | Download, preparation and Home delivery happen after capture. No idle recording feed is started. |
+| **HomeKit recording** | A motion push schedules work for a recording-enabled camera | Saved Blink clips from native USB storage or the experimental cloud route | Download, preparation, and Home delivery happen after capture. Discovery runs on demand. |
 
 Recording is **off by default**. Enable it per camera in plugin settings, Save,
 and restart the Blink child bridge. Then allow recording separately in Home.
@@ -47,36 +47,35 @@ flowchart TB
   subgraph saved[Native recording]
     direction LR
     M[Blink motion push arrives] --> Q[Schedule native clip lookup]
-    Q --> U[Eligible USB clips are found and downloaded]
+    Q --> U[Eligible saved clips are found and downloaded]
     U --> P[External FFmpeg prepares clip]
     P --> O[Clip offered to Home hub]
-    O --> C[Verify saved playback in Home]
+    O --> C[Home hub may request the clip]
   end
 ```
 
 The plugin owns its authenticated push receiver. You do not need a Firebase
-console project or a phone's notification token. Motion-sensor exposure and
-recording are independent: either one can keep the shared receiver active.
-Normal status polling does not prepare USB catalogs or determine push timing.
+console project or a phone's notification token. Public motion, doorbell press
+alerts, and recording are independent and use the shared receiver.
+The current source sends a fresh authenticated Blink press to the existing
+Doorbell service even when the public motion sensor is hidden. The press path
+doesn't start clip discovery. Normal status polling runs independently.
 
-The recording path needs actual **native Local Storage** clips. Daily Cloud Clip
-Backup is a different Blink feature. A connected drive, an armed system or a
-cloud clip alone does not establish a usable recording source. Confirm a fresh
-clip plays in Blink's Local Storage list before testing Home delivery.
+For USB recording, confirm a fresh clip plays in Blink's **Local Storage** list
+before testing Home delivery. Daily Cloud Clip Backup uses a separate storage
+workflow. The current source also has an experimental cloud route for
+qualified motion notifications. Live Blink cloud compatibility has yet to be
+demonstrated.
 
 ## Understand the delay
 
-Each authenticated native motion alert schedules a bounded check for its camera.
-The normal first lookup starts after 60 seconds. If the triggering clip is still
-being saved, local retries and a per-module catalog cooldown can add delay. The
-ordinary check also picks up older eligible clips from the same camera.
-
-An alert can arrive while Blink is still saving a clip or after it finishes.
-Starting with **2.0.2-beta.2**, the plugin leaves notification timing alone. It compares
-the camera and timestamps in the catalog with the alert. If a single earlier
-clip qualifies and downloads successfully for this alert, the plugin can
-finish without another catalog request. A missing or ambiguous match can
-still trigger retries. See [clip matching and scheduling](configuration.md#clip-matching-and-scheduling).
+Each authenticated motion notification schedules a bounded check for its camera.
+The first lookup is normally eligible after 60 seconds. The current source
+collects unseen videos within **Clip lookback (seconds)** and the active
+recording permission period. One scan can collect multiple saved videos,
+including manually saved clips. A scan with no eligible clips or only older
+video can schedule a single follow-up within the configured limits.
+[Clip matching and scheduling](configuration.md#clip-matching-and-scheduling)
 
 After preparation, the plugin offers a finite recording to Home. The hub decides
 whether to request and retain it under your permissions. Its timeline can show
@@ -135,11 +134,11 @@ to locate the last completed step.
 
 ## Know the current limits
 
-- Two-way talk and automatic Blink doorbell ring delivery remain unavailable.
+- Two-way talk remains unavailable.
 - Saved Home playback was observed for two tested cameras with the 1.1.0 codec
-  backend. The changed 2.0 external backend requires fresh physical acceptance;
-  verify your own installed package and settings.
-- Native capture/retrigger gaps, matching failures, expiry, resource limits and
+  backend. The current recording pilot uses plugin-level fixtures for discovery,
+  media preparation, and Home transport.
+- Blink capture gaps, unsupported catalog rows, expiry, resource limits, and
   Home's retention decisions can prevent a saved Home copy.
 - Blink's private interfaces can change. Current live-account evidence is limited
   to an EU account; authentication and release qualification have their own gates.
@@ -147,4 +146,4 @@ to locate the last completed step.
 Continue with [illustrated setup](../output/articles/set-up-blink-cameras-in-apple-home/index.md),
 [configuration](configuration.md), [troubleshooting](troubleshooting.md), or the
 [one-time migration guide](native-recording-config-migration.md). The
-[release guide](RELEASE.md) owns exact-package and physical acceptance.
+[release guide](RELEASE.md) defines release gates.

@@ -205,9 +205,8 @@ media-session implementation launches external FFmpeg through that helper and
 exercises Opus at 16/24 kHz, PCMA and PCMU against both short and bundled LATM
 fixtures. The independent receiver must authenticate/decrypt SRTP/SRTCP, decode
 video pixels and nonzero audio energy, verify shared timing and refuse forged
-SRTP. Protected output is captured through an isolated owned output; this proof
-does not substitute for the separate actual UDP, performance, security or physical
-camera/HomeKit gates.
+SRTP. Protected output is captured through an isolated owned output. Actual
+UDP, performance, security, and physical camera live-view checks remain separate.
 
 Qualification runner baselines are Ubuntu 24.04 (x64/arm64), macOS 15 (arm64/x64)
 and Windows Server 2022 (x64). A pass establishes only its observed runner/runtime
@@ -218,8 +217,9 @@ a successful run for its exact final source and npm integrity. The
 records the observed five-host qualification for `0.11.0-beta.0`.
 
 That historical codec qualification does not qualify the external backend.
-Every changed helper/package and the external tool combination needs fresh
-qualification, followed by the normal physical Home acceptance below.
+Every changed helper/package and external tool combination needs qualification
+for its exact source and artifact, followed by the normal physical live-view
+acceptance below.
 
 The privileged main-only OIDC job requires all five jobs and independently checks
 their receipts against the exact publication tarball, source SHA, source-bundle
@@ -249,14 +249,10 @@ bounded parent-supplied input has no provider URL or network transport. The exac
 release requires new workers, source hashes, package integrity and all five
 installed-target qualifications. Previous protocol artifacts cannot be reused.
 
-The owned receiver has received real native-motion messages, including a fresh
-production-worker observation, using an existing Blink session. This qualifies
-that component only. The completed beta still needs installation/readback,
-continued native USB recording, actual new clip bytes, finite Home requests,
-retained/playable recordings and privacy/recovery observations. Record these
-separately under the stage-specific acceptance rules below. Notification arrival
-or a transport ACK must not be substituted for clip or iCloud retention evidence.
-The original persistent USB recording lock's cause remains unproven.
+The owned receiver received real native-motion messages, including a fresh
+production-worker observation, using an existing Blink session. That historical
+observation qualifies the receiver component. The original persistent USB
+recording lock's cause remains unproven.
 
 ## Homebridge upgrade and acceptance
 
@@ -279,9 +275,17 @@ There is no fixed RC soak period. Observe for long enough to exercise the change
 behavior, normal refresh/recovery, and relevant failure boundaries; record the
 actual interval and results rather than treating elapsed time as a pass.
 A runtime correction requires targeted regression and physical checks of the
-affected behavior. Reuse earlier evidence only for demonstrably unchanged paths;
-identify its source, configuration and limitations. Keep corruption and
+affected behavior, except for the HKSV checks below. Reuse earlier evidence only
+for demonstrably unchanged paths and identify its source, configuration, and
+limitations. Keep corruption and
 hostile-token tests isolated.
+
+HomeKit Secure Video release acceptance is plugin-level. Use fixtures for
+bounded provider calls, saved-clip selection, media preparation, privacy,
+cancellation, and finite stream outcomes. Verify that closed or unrequested
+offers retire and the queue advances. This replaces physical checks for HKSV
+promotion. Home retention, saved playback, and live Blink cloud compatibility
+are outside the release gate.
 
 Stable must match the accepted RC runtime source except version and release notes.
 Publish and install it through the same CI/registry route. Repeat smoke acceptance

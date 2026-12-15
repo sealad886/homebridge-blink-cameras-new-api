@@ -112,7 +112,7 @@ Add a platform entry to your Homebridge `config.json`:
 | `pollInterval` | No | `60` | Seconds between Blink status/settings refreshes (min 15); independent of saved-clip lookup retries |
 | `motionTimeout` | No | `30` | Seconds motion stays active |
 | `exposeMotionDetected` | No | `true` | Publish motion sensors from Blink push events; per-camera overrides apply |
-| `nativeRecording` | No | See below | Bounded timing, matching and local storage policy for optional HomeKit recording |
+| `nativeRecording` | No | See below | Bounded timing, clip lookback, and local storage policy for optional HomeKit recording |
 | `exposeTemperature` | No | `false` | Expose reported temperature for supported traditional cameras; see [camera temperature](#camera-temperature) |
 | `enableStreaming` | No | `true` | Enable HomeKit live streaming using externally installed FFmpeg |
 | `ffmpegPath` | No | `ffmpeg` | External FFmpeg executable name from the Homebridge service PATH or an absolute path. Applies to live viewing and HomeKit recording; see [requirements](streaming.md#packaged-codec-requirements). |
@@ -159,11 +159,10 @@ For stored-session validation, recovery and legacy credential migration, see
 
 ## Motion and HomeKit recording
 
-Motion comes from the plugin's own push receiver. The previous cloud-media
-polling path and `enableMotionPolling` setting are removed. Normal state polling
-still uses `pollInterval`; it does not prepare USB catalogs. The push subscription
-is active if any camera exposes motion or selects HomeKit recording. Hiding all
-motion sensors does not disable a separately selected recording camera.
+Motion comes from the plugin's own push receiver. Normal state polling uses
+`pollInterval` independently of clip discovery. Public motion, doorbell presses,
+and HomeKit recording use the shared receiver. Doorbell press alerts and
+recording work independently of the public motion sensor setting.
 
 For example:
 
@@ -192,12 +191,17 @@ The public sensor is named `<camera display name> Motion Detected`, preserving
 its existing HomeKit service identity. Public motion reports when the push arrives.
 A separate internal recording trigger fires only after the finite local video is prepared,
 so Home does not wait for the Blink download on an open recording connection.
+In the current source, public motion and doorbell alerts require a notification
+time within the last 60 seconds. The existing Doorbell service receives
+authenticated presses independently of motion visibility and clip discovery.
 
-`homeKitSecureVideo` defaults to `false`. It needs a supported camera with a
-known Sync Module association and working **native Local Storage** clips. A USB
-drive holding daily cloud backups does not establish this capability. Enable
-recording in both the plugin and Apple Home using the checklist below. Changing
-the plugin setting never arms Blink or enables camera motion as a side effect.
+`homeKitSecureVideo` defaults to `false`. The USB route needs a unique Sync
+Module association and working **native Local Storage** clips. Daily cloud
+backups on a USB drive are outside this route. The experimental cloud route in
+the current source accepts qualified `cloud_motion` notifications for discovered
+cameras, doorbells, and Minis. Live Blink cloud compatibility has yet to be
+demonstrated. Enable recording in both the plugin and Apple Home. Arm Blink and
+enable camera motion through the usual Blink controls.
 
 ### Recording setup checklist
 
@@ -243,40 +247,36 @@ Verify each camera's recording and alert settings individually.
 
 ### Clip matching and scheduling
 
-Each authenticated native motion alert schedules a check for that camera. The ordinary check picks up eligible, completed clips up
-to the job age limit that were captured during the current recording permission
-period. It downloads the oldest eligible clip first and can queue downloaded
-clips during an active HomeKit transfer. The shared Blink command queue admits
-one provider operation at a time. HomeKit feeds are sequential per camera and
-can overlap across cameras.
+In the current source, an authenticated motion notification schedules a scan
+for that camera. The first scan is eligible after **Initial Clip Discovery
+Delay**, normally 60 seconds. Each scan collects eligible unseen videos in
+capture order. Its inclusive window runs from the later of the current Home
+recording permission start and the configured **Clip lookback** before the
+scan began, through the scan start. This can capture several saved videos,
+including a manually saved clip. Downloaded files may queue while Home is
+receiving another clip. Home delivery runs sequentially per camera.
 
-Matching uses the actual catalog's network, native device name, and offset-bearing `created_at`
-timestamp. A catalog name must exactly equal the camera's authoritative name or
-its case-sensitive ASCII-alphanumeric compacted form, as observed in USB catalogs.
-Overlapping raw/compacted names across any discovered cameras in the same
-account/network/Sync Module are rejected, including cameras excluded from HSV.
-Display aliases, partial names and invented URL filenames are not camera identity.
+For example, a scan starting at 16:01 with a 900-second lookback covers 15:46
+through 16:01 if permission was already active. If permission started at
+15:55, the window starts there. Lookback controls which files can be
+collected, while **Maximum Recording Job Age** limits scheduled work. A short
+lookback can miss clips when notification or listing is delayed.
 
-The first lookup uses `initialDelaySeconds`, which defaults to 60 seconds.
-Changing this delay moves the lookup without changing the times that match.
+USB uses the catalog's network, offset-bearing `created_at`, and exact native
+camera name or its verified case-sensitive ASCII-alphanumeric form. Name
+collisions across the full module inventory, including excluded cameras,
+prevent collection for the ambiguous camera. The cloud route requires a
+qualified device match, an explicit offset-bearing `clip_start_millis`, and
+an account-scoped MP4 path on the same Blink API origin. The route is chosen
+from the notification and discovered camera data. Invalid rows are skipped,
+and errors stay within the admitted route.
 
-Starting with **2.0.2-beta.2**, the plugin leaves Blink’s notification preference alone.
-It checks both sides of the alert timestamp within `matchToleranceSeconds`.
-An earlier clip can end the search if it is the only new candidate in that
-window that started at least one configured clip length before the alert.
-The plugin reads that setting during camera discovery and uses five seconds
-if it is unavailable. The catalog check must have started at or after the
-alert, and the download for that alert must succeed.
-
-For example, with a ten-second camera setting, a clip that started twelve
-seconds before the alert can qualify under the default 15-second tolerance.
-One that started only eight seconds earlier can still download during catch-up,
-but the search may continue even if the recording ended early. The plugin
-uses the configured length for this check, without measuring the saved file.
-
-Ten retries means at most 11 attempts, subject to maximum job age and
-remote-command ownership. A notification alone cannot establish that Blink
-saved a clip. The plugin waits for the catalog to list an eligible recording.
+A scan with no eligible clips or only pre-alert clips can schedule one shared
+follow-up for delayed listings. The configured retry delay, retry limit,
+routine catalog spacing, provider cooldown, and original job deadline
+still apply. Ready clips can be delivered while a follow-up is pending. The
+pilot uses motion notifications as acquisition triggers. Fresh authenticated
+presses alert the HomeKit Doorbell service separately.
 
 ### Recoverable media and temporary storage
 
@@ -289,48 +289,38 @@ audio enabled. This is reported as degraded delivery, not original sound. When
 Home audio is off, recovery does not decode or add an audio track.
 
 The local cache holds source clips during preparation and until delivery reaches
-a terminal result. Original clips remain on Blink storage. The plugin can
-retry a still-fresh clip once after a preparation timeout or an
-offer that expires without a hub request. This requires `maxRetries` greater
-than zero. The plugin records acknowledged, unsent, and uncertain transfers
-separately. An uncertain transfer ends automatic delivery for that clip. A
-runtime restart starts a new recording permission period and retires the old
-period's temporary clips.
+a terminal result. Original clips remain on Blink storage. Before an offer, a
+still-fresh clip can retry once after a preparation timeout when `maxRetries`
+allows it. It uses the same local file. Each clip is offered at most once.
+An expired or closed offer ends local delivery for the clip, and the queue
+advances. A runtime restart starts a new recording permission period and
+retires the old period's temporary clips.
 
 Source integrity/privacy violations, exhausted hard resources, media with no
 usable video pictures and Home's refusal to retain a recording cannot be repaired
 by endlessly retrying. Final failures are logged explicitly so subsequent clips
-can continue. This pipeline does not guarantee that every Home offer is retained
-in iCloud; verify actual saved playback during setup.
+can continue. Home controls retention after the plugin offers a recording.
 
 ### Queue timing and storage
 
 | `nativeRecording` field | Default | Allowed values / meaning |
 | --- | --- | --- |
 | `initialDelaySeconds` | `60` | Integer 0–3600; Delay from the alert to the first lookup |
-| `retryIntervalSeconds` | `5` | Integer 1–300; local missing-clip retry delay |
-| `maxRetries` | `10` | Integer 0–100. Retries after the first attempt. Set to zero to disable reoffers after an unrequested timeout. |
-| `matchToleranceSeconds` | `15` | Integer 0–300. Maximum timestamp difference between a matching clip and the alert. |
-| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module. Integer 60–3600 on stable 2.0.1, or 0–3600 in the 2.0.2 beta. |
+| `retryIntervalSeconds` | `5` | Integer 1–300. Delay before another eligible discovery or local preparation attempt. |
+| `maxRetries` | `10` | Integer 0–100. Retry ceiling. Set to zero for one discovery attempt. Late-listing follow-up is capped at one even with a larger budget. |
+| `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | Optional integer 1–86400. How far before each scan's start to include unseen saved clips. |
+| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and, in the current source, for the account's cloud route. Integer 60–3600 on stable 2.0.1, or 0–3600 in the 2.0.2 beta and later. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
-| `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Expires jobs and limits the age of clips eligible for catch-up. |
+| `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Limits discovery work from the alert and queue delay from download admission before delivery. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |
 
-The 15-second matching tolerance is a conservative starting point. Clip and
-alert timestamps can differ by more on some cameras. A tested installation
-had confirmed clip/notification differences of 18–19 seconds, beyond this default.
-If acquisition repeatedly reports no matching clip, compare several isolated
-motion events with their actual playable Blink clips before adjusting it. This
-setting applies globally, so check every enabled camera and choose the smallest
-measured window that fits the events you verified. A larger
-window can select a neighboring recording from the same camera; the nearest
-recording is not proof of the same event. Do not use clip duration as an assumed
-timestamp offset. See [missing-recording checks](troubleshooting.md#motion-arrives-but-no-home-recording-appears).
+Review lookback before opting in each camera. The plugin ignores the retired
+`matchToleranceSeconds` setting and logs a migration notice. To remove the old
+field, see the [configuration migration](native-recording-config-migration.md#upgrade-to-clip-lookback).
 
-Missing-clip retries can reuse a completed catalog or wait for routine spacing.
-In the beta, setting **Minimum Catalog Refresh Interval** to zero removes routine
-spacing. It can increase requests to the Sync Module. The missing-clip retry
-delay and command limits still apply. After a provider refusal or a completed busy command, the cooldown starts
+Discovery can reuse a completed catalog. Setting **Minimum Catalog Refresh
+Interval** to zero removes routine spacing where the version supports it.
+The retry delay and command limits still apply. After a provider refusal or a completed busy command, the cooldown starts
 at the greater of 60 seconds or the configured refresh interval. Repeated busy
 commands increase that delay up to four times the starting value. An uncertain
 provider operation temporarily excludes replacement requests within a fixed local
