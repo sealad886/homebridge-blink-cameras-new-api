@@ -70,6 +70,7 @@ homebridge-ui/server.js.map
 !/scripts/release.mjs
 !/scripts/migrate-secure-media-config.cjs
 !/scripts/check-rtsp-network.cjs
+!/scripts/count-hksv.py
 !/scripts/migrate-native-recording-config.cjs
 !/scripts/blink-api-contract/
 !/scripts/blink-api-contract/**
