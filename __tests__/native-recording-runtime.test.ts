@@ -363,6 +363,36 @@ describe('native recording runtime composition', () => {
     expect(f.events).not.toContain('job-exhausted');
   });
 
+  it.each(['cam2sm_motion', 'cloud_motion'])('pins the first eligible window when a slower %s read overlaps another scan', async event_type => {
+    const f = await setup({ secondCamera: true, mediaDeviceType: 'catalina', config: {
+      initialDelaySeconds: 10, clipLookbackSeconds: 10, catalogRefreshSeconds: 0, maxRetries: 0 } });
+    const recordedAt = Date.now();
+    const first = f.notification('first', { event_type }), corner = f.notification('corner', { event_type, camera: '41' });
+    const gate = deferred<void>();
+    const list = f.transport.getJson.getMockImplementation()!;
+    f.media[0].device_name = 'Corner native name';
+    f.transport.getJson.mockImplementation(async (route, options) => {
+      if (route.base === 'api') await gate.promise;
+      return list(route, options);
+    });
+    f.client.listCloudRecordings.mockImplementation(async () => {
+      await gate.promise;
+      return { clips: [{ cameraId: 'camera:41', recordedAt, location: '/clip', mediaId: '101' }], incomplete: false };
+    });
+    await jest.advanceTimersByTimeAsync(5_000);
+    await f.push(f.notification('later-due', { event_type }));
+    await f.push(first);
+    await f.push(corner);
+    await jest.advanceTimersByTimeAsync(5_000);
+    await until(() => f.client.listCloudRecordings.mock.calls.length > 0 || f.transport.getJson.mock.calls.length > 1);
+    await jest.advanceTimersByTimeAsync(6_000);
+    gate.resolve();
+    await until(async () => !(await f.state()).core?.queue.length);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
+    expect(f.transport.downloadMedia.mock.calls.length + f.client.downloadCloudRecording.mock.calls.length).toBe(1);
+    expect((await f.state()).downloads[0]?.cameraId).toBe('camera:41');
+  });
+
   it('keeps a new alert for the second camera separate from a shared listing already in flight', async () => {
     const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0, maxRetries: 0, catalogRefreshSeconds: 0 } });
     const list = f.transport.getJson.getMockImplementation()!;
@@ -1201,7 +1231,7 @@ describe('native recording runtime composition', () => {
     expect(f.cornerReady).toHaveBeenCalledWith(true);
   });
 
-  it('finishes a timed-out prepared download and records the next motion without restarting the runtime', async () => {
+  it('waits for a fresh listing before retrying a terminally rejected USB clip on later motion', async () => {
     const f = await setup({ config: { initialDelaySeconds: 0 } });
     f.transport.downloadMedia.mockRejectedValueOnce(new OperationTimeoutError());
     await f.push(); await jest.advanceTimersByTimeAsync(0);
@@ -1211,9 +1241,13 @@ describe('native recording runtime composition', () => {
     expect(failed.core?.queue).toEqual([]);
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(2); expect(f.transport.getJson).toHaveBeenCalledTimes(3);
     expect(f.prepare).not.toHaveBeenCalled(); expect(f.readyMotion).not.toHaveBeenCalled();
-    await f.push(f.notification('next-motion')); await jest.advanceTimersByTimeAsync(0);
+    await f.push(f.notification('next-motion'));
+    await jest.advanceTimersByTimeAsync(59_999);
+    await until(async () => !(await f.state()).core?.operation);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
     await until(() => f.events.includes('offered'));
-    expect(f.transport.postEmpty).toHaveBeenCalledTimes(3); expect(f.transport.getJson).toHaveBeenCalledTimes(4);
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(4); expect(f.transport.getJson).toHaveBeenCalledTimes(6);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2); expect(f.prepare).toHaveBeenCalledTimes(1);
     expect(f.readyMotion).toHaveBeenLastCalledWith(true);
   });

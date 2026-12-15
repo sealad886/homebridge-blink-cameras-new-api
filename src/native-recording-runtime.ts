@@ -256,10 +256,7 @@ export class NativeRecordingRuntime {
       retryIntervalMs: this.options.config.retryIntervalMs, maxRetries: this.options.config.maxRetries,
       maxQueuedJobs: this.options.config.maxQueuedJobs, maxJobAgeMs: this.options.config.maxJobAgeMs,
       earliestAcquisitionAt: event => this.earliest(event),
-      canCoalesce: (first, other) => {
-        const listing = this.catalogs.get(first.moduleId);
-        return !listing || this.covers(listing, first) === this.covers(listing, other);
-      },
+      canCoalesce: (first, other) => this.wakes.get(observationKey(first))?.snapshot === this.wakes.get(observationKey(other))?.snapshot,
       acquire: async (request, signal) => {
         const context = this.observationContext(request.observation, request.attempt);
         this.report('acquisition-attempt', context);
@@ -555,20 +552,28 @@ export class NativeRecordingRuntime {
     this.report(result === 'accepted' ? 'acquisition-queued' : `motion-job-${result}`, context);
   }
 
-  private covers(listing: CatalogSnapshot, event: NativeRecordingObservation): boolean {
-    const wake = this.wakes.get(observationKey(event));
-    return !!wake && listing.sequence >= wake.minSequence && listing.startedAt >= wake.dueAt;
+  private shareCatalog(moduleId: string, listing: CatalogSnapshot): void {
+    this.catalogs.set(moduleId, listing);
+    // Pin every due camera's window before another request can replace the route cache.
+    for (const job of this.core.snapshot().queue) {
+      if (job.cancelled || job.observation.moduleId !== moduleId || job.eligibleAt > listing.startedAt) continue;
+      const wake = this.wakes.get(observationKey(job.observation));
+      if (!wake || wake.snapshot || wake.minSequence > listing.sequence || wake.dueAt > listing.startedAt) continue;
+      if (moduleId === CLOUD && !listing.selections.has(job.observation.cameraId)) continue;
+      wake.snapshot = listing;
+      wake.backlog = undefined;
+    }
   }
 
   private catalogSelection(event: NativeRecordingObservation, device: NativeRuntimeDevice, wake: CameraScan) {
     const cached = wake.snapshot ?? this.catalogs.get(event.moduleId);
     const enabledAt = this.enabledSince.get(event.cameraId);
     if (!cached || enabledAt === undefined || cached.startedAt < enabledAt) return;
-    const fresh = this.covers(cached, event);
+    const fresh = wake.snapshot === cached;
     // A prior manifest can supply backlog during cooldown, but never closes a later scan.
     if (!fresh && (event.moduleId === CLOUD || wake.followUp || Date.now() >= cached.startedAt + this.options.config.catalogRefreshMs)) return;
     // Never prune or drain another alert's frozen selection while waiting for a newer listing.
-    if (!fresh && cached.selections.has(event.cameraId)) return;
+    if (!fresh && cached.selections.has(event.cameraId) && wake.backlog?.sequence !== cached.sequence) return;
     let selection = !fresh && wake.backlog?.sequence === cached.sequence ? wake.backlog.selection : cached.selections.get(event.cameraId);
     if (!selection) {
       if (!cached.catalog || !device.nativeStorage) return;
@@ -576,8 +581,8 @@ export class NativeRecordingRuntime {
       selection = findNativeClips({ catalog: cached.catalog, camera, scope: camera, devices: this.matchingDevices,
         notBefore: Math.max(enabledAt, cached.startedAt - this.options.config.clipLookbackMs), notAfter: cached.startedAt,
         consumedClipIdentities: new Set([...this.state.consumed, ...this.state.downloads.map(asset => asset.identity)]) });
-      if (fresh) cached.selections.set(event.cameraId, selection);
-      else wake.backlog = { sequence: cached.sequence, selection };
+      cached.selections.set(event.cameraId, selection);
+      if (!fresh) wake.backlog = { sequence: cached.sequence, selection };
     }
     if (selection.status === 'found') {
       const cutoff = (fresh ? cached.startedAt : Date.now()) - this.options.config.clipLookbackMs;
@@ -672,7 +677,7 @@ export class NativeRecordingRuntime {
         try {
           const snapshot = await this.cloudCatalog(startedAt, sequence, options);
           if (!allowed()) return { status: 'skipped' };
-          this.catalogs.set(CLOUD, snapshot);
+          this.shareCatalog(CLOUD, snapshot);
         } catch (error) {
           this.report('catalog-cloud-unavailable', this.observationContext(event, request.attempt));
           if (allowed() && error instanceof BlinkHttpError && error.status === 429) {
@@ -702,7 +707,7 @@ export class NativeRecordingRuntime {
         if (result.value.incomplete) {
           this.report('catalog-incomplete', this.observationContext(event, request.attempt));
         }
-        this.catalogs.set(event.moduleId, { catalog: indexNativeCatalog(result.value, context.networkId),
+        this.shareCatalog(event.moduleId, { catalog: indexNativeCatalog(result.value, context.networkId),
           sequence, startedAt, selections: new Map() });
       }
       this.report('catalog-ready', this.observationContext(event, request.attempt));
@@ -719,10 +724,6 @@ export class NativeRecordingRuntime {
     }
     const clips = selection.status === 'found' ? selection.clips : [];
     const match = clips[0];
-    if (fresh) {
-      wake.snapshot = cached;
-      wake.backlog = undefined;
-    }
     const advance = (rejected = false): NativeRecordingAcquisitionResult => {
       if (match) clips.shift();
       if (clips.length || !fresh) return { status: 'continue', eligibleAt: Date.now(), scanStartedAt: cached.startedAt };
@@ -734,7 +735,6 @@ export class NativeRecordingRuntime {
         wake.dueAt = Date.now() + this.options.config.retryIntervalMs;
         return { status: 'missing' };
       }
-      if (rejected) cached.selections.delete(event.cameraId);
       return { status: wake.downloaded ? 'retrieved' : rejected ? 'skipped' : 'empty' };
     };
     if (!match) return advance();
