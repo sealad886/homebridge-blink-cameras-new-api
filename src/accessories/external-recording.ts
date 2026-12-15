@@ -80,7 +80,7 @@ const inputArguments = ['-hide_banner', '-nostdin', '-loglevel', 'repeat+error',
   '-filter_threads', '1', '-max_pixels', '8388608', '-protocol_whitelist', 'fd,pipe', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2',
   '-codec_whitelist', 'h264,aac', '-probesize', '65536', '-analyzeduration', '1000000', '-max_probe_packets', '32',
   // Ordinary MP4 headers supply stream parameters. Probing otherwise decodes
-  // unused AAC before input -an applies; actual output has its own decoder pass.
+  // unused AAC before input -an applies.
   '-max_streams', '8', '-nofind_stream_info', '-f', 'mp4', '-i', 'fd:'];
 
 /** Parse only access-unit framing and bounded SEI syntax, never decode pictures in JavaScript. */
@@ -561,7 +561,7 @@ export async function convertExternalRecording(context: ExternalRecordingContext
   } finally { controller.abort(); await closure; context.signal.removeEventListener('abort', abort); await input.close(); }
 }
 
-/** A separate decoder pass validates actual pictures/audio clocks, not only MP4 container declarations. */
+/** Guarded decoder check for output whose clocks the generated MP4 tables cannot establish. */
 export async function validateExternalRecording(context: ExternalRecordingContext, data: Buffer,
   configuration: CameraRecordingConfiguration, plan: ExternalRecordingPlan, audioOutput: RecordingAudioOutput): Promise<void> {
   context.signal.throwIfAborted();
