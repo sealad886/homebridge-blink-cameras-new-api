@@ -55,7 +55,7 @@ Last reviewed December 14, 2026.
 | Settings | [Configuration](configuration.md) | Examples, defaults and operator explanations; [schema](../config.schema.json) owns UI validation |
 | Sign-in and recovery | [Authentication](authentication.md) | Operator procedure; ADR-001 owns architecture |
 | Video/audio and quality | [Streaming](streaming.md) | External FFmpeg requirements, migration, input/output profiles and talkback |
-| Motion and native HomeKit recording | [Configuration](configuration.md#motion-and-homekit-recording) | Push subscription, completed USB clips, timing and Home policy; ADR-007 owns architecture |
+| Motion and native HomeKit recording | [Configuration](configuration.md#motion-and-homekit-recording) | Push subscription, scoped USB and experimental cloud clip discovery, timing, and Home policy; ADR-007 owns architecture |
 | Stable and beta upgrade conversion | [One-off migration](native-recording-config-migration.md) | Combined 0.10.0 media/motion upgrade, intermediate beta recording/journal migration, preview/apply, private backup and Windows manual steps |
 | Faults and recovery | [Troubleshooting](troubleshooting.md) | Operator diagnosis |
 | Diagnostic policy | [Logging specification](debug_logging_spec.md) | Controls, bounds and redaction |

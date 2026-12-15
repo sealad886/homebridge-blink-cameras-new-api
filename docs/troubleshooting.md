@@ -94,16 +94,26 @@ private when sharing results.
 
 | Last thing you can verify | What to check next |
 | --- | --- |
-| Motion alert, no playable Blink clip | Check arming, camera motion detection, and native USB Local Storage in Blink. A notification or a daily cloud backup cannot supply a missing motion clip. |
+| Motion alert, no playable Blink clip | Check arming, camera motion detection, and the storage source in Blink. For USB, play a fresh native **Local Storage** clip on the associated Sync Module. Daily cloud backups are outside the USB recording route. |
 | Clip plays in Blink | Find the motion event and `catalog-requested` or a reused catalog in the plugin log. Check the camera, timestamps, and permissions below. |
 | `downloaded` | The source reached Homebridge. Check preparation and FFmpeg diagnostics. |
-| `offered` | The plugin has media ready. Check for a Home hub request, transfer, and acknowledgement. |
-| Transfer acknowledged | Open the saved event in Home and let playback advance to verify retention. Look near the delivery time as well as the capture time. |
+| `offered` | The plugin published the local clip. A hub request can start transport. If the offer expires or closes, the plugin advances the queue. |
+| Transfer acknowledged | The hub acknowledged transport. To check Home retention separately, open the saved event and let playback advance. Look near delivery time as well as capture time. |
 
-Starting with 2.0.2-beta.2, the plugin can stop checking after downloading
-one qualifying earlier clip. Missing or ambiguous matches can still retry. Repeated catalog requests
-alone cannot establish why a camera did not save a clip. Keep the normal
-catalog interval while investigating.
+In the current source, a scan with only pre-alert videos or no eligible videos
+can schedule one follow-up within the configured limits. Keep the normal
+catalog interval while investigating. The experimental cloud route requires
+eligible `cloud_motion` notifications and scoped video metadata. If a cloud
+listing lacks the required device, timestamp, or media path, the plugin skips
+that row. It stays on the original route.
+
+- `catalog-cloud-unavailable` means cloud discovery failed. `catalog-incomplete`
+  means a listing contained malformed records or stopped before confirming the end of its results.
+
+- Upgrading or rolling back across the change to H.264 Level 4.0 can clear a
+  saved format selection while leaving recording enabled. The plugin waits
+  for the home hub to select a compatible format before collecting clips.
+  Pairing and Blink camera settings stay intact.
 
 - `motion-suppressed-home-policy-inactive` means the camera's effective Home
   recording policy is unavailable or inactive. Check its Home recording mode,
@@ -113,16 +123,16 @@ catalog interval while investigating.
   `acquisition-missing`, the catalog yielded no eligible row.
   `catalog-rows=0` means the response
   was empty. Otherwise, each row contributes to its first exclusion count for
-  network, camera name, metadata, event time, or prior consumption. This message
+  network, camera name, metadata, scan window, or prior consumption. This message
   uses the same temporary flow label as the surrounding events and omits the
   camera label and catalog values. An empty response alone cannot establish
   whether Blink recorded the event.
-- Compare the clip timestamp with the motion event before changing
-  `matchToleranceSeconds`. The default 15-second window limits what counts
-  as a match for this alert. An older eligible clip may still download during
-  [catch-up](configuration.md#clip-matching-and-scheduling). Verify several isolated events and adjacent recordings
-  before choosing the smallest measured tolerance, and check all enabled
-  cameras. Changing the initial lookup delay leaves timestamp matching unchanged.
+- Compare the clip capture time with the start of discovery and the current
+  Home recording permission period. **Clip lookback (seconds)** measures back
+  from scan start and inherits **Maximum Recording Job Age** when blank,
+  normally 900 seconds. A short lookback may miss clips when notifications
+  or listings arrive late. A longer window can collect more saved videos
+  from the same camera. [Clip matching and scheduling](configuration.md#clip-matching-and-scheduling)
 - A Home recording request can be rejected while no prepared clip exists. Check
   acquisition and preparation first; that rejection alone does not establish an
   encoder or Home transport failure.

@@ -336,7 +336,7 @@
             },
             "homeKitSecureVideo": {
               "title": "Enable HomeKit Secure Video",
-              "description": "Offer saved Blink USB motion clips to HomeKit Secure Video for this camera. Requires native Blink motion recording, one associated Sync Module, USB local storage, and recording permission in Apple Home. Save and restart the Blink child bridge after changing this setting. Apple Home controls recording permission. This does not arm Blink or enable native camera motion.",
+              "description": "Offer recent saved Blink clips to HomeKit Secure Video for this camera. Enable Blink motion recording on a supported storage source and allow recording in Apple Home. Save and restart the Blink child bridge after changing this setting.",
               "type": "boolean",
               "default": false
             }
@@ -377,45 +377,44 @@
         "default": true
       },
       "nativeRecording": {
-        "title": "Saved USB Clip Recording",
-        "description": "Timing and local cache limits for cameras enabled for HomeKit Secure Video in Per-Device Settings. Motion notifications schedule discovery of completed Blink USB clips. Recording permissions are managed in Apple Home.",
+        "title": "Saved Blink Clip Recording",
+        "description": "Timing and local cache limits for cameras enabled for HomeKit Secure Video in Per-Device Settings. Motion notifications schedule discovery of recent saved Blink clips. Recording permissions are managed in Apple Home.",
         "type": "object",
         "properties": {
           "initialDelaySeconds": {
             "title": "Initial Clip Discovery Delay (seconds)",
-            "description": "Wait after a motion notification before looking for the saved USB clip.",
+            "description": "Wait after a motion notification before looking for recent saved clips from that camera.",
             "type": "integer",
             "default": 60,
             "minimum": 0,
             "maximum": 3600
           },
           "retryIntervalSeconds": {
-            "title": "Missing Clip Retry Delay (seconds)",
-            "description": "Wait before retrying when a completed catalog has no matching clip. Catalog refreshes also obey the minimum refresh interval.",
+            "title": "Clip Discovery Retry Delay (seconds)",
+            "description": "Wait before another discovery attempt. Routine catalog refreshes also obey the minimum refresh interval.",
             "type": "integer",
             "default": 5,
             "minimum": 1,
             "maximum": 300
           },
           "maxRetries": {
-            "title": "Missing Clip Retry Limit",
+            "title": "Clip Discovery Retry Limit",
             "description": "Maximum retries after the first clip discovery attempt. Command ownership and the recording job deadline still apply.",
             "type": "integer",
             "default": 10,
             "minimum": 0,
             "maximum": 100
           },
-          "matchToleranceSeconds": {
-            "title": "Clip Capture Time Tolerance (seconds)",
-            "description": "Maximum time between the motion alert and the start of a matching clip. An alert can arrive before or after recording. Other eligible clips are still recovered.",
+          "clipLookbackSeconds": {
+            "title": "Clip lookback (seconds)",
+            "description": "Each scan can collect unseen saved clips from this camera within this many seconds before discovery starts and within its current recording permission period. This can include manually saved clips. Leave blank to use Maximum Recording Job Age (normally 900 seconds). Short windows can miss clips when notification or listing is delayed.",
             "type": "integer",
-            "default": 15,
-            "minimum": 0,
-            "maximum": 300
+            "minimum": 1,
+            "maximum": 86400
           },
           "catalogRefreshSeconds": {
             "title": "Minimum Catalog Refresh Interval (seconds)",
-            "description": "Minimum time between routine USB catalog preparations for one Sync Module. Set to 0 to remove routine spacing. Provider refusals still use a separate cooldown.",
+            "description": "Minimum time between routine catalog refreshes for one Sync Module or the account's cloud route. Set to 0 to remove routine spacing. Provider refusal limits still apply.",
             "type": "integer",
             "default": 60,
             "minimum": 0,

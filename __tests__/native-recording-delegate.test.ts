@@ -160,7 +160,8 @@ describe('finite native recording delegate', () => {
     await jest.advanceTimersByTimeAsync(1); packets.push((await final).value!);
     expect(packets[2]).toMatchObject({ isLast: true });
     expect((await stream.next()).done).toBe(true);
-    expect(f.delegate.snapshot().state).toBe('awaiting-ack');
+    expect(f.delegate.snapshot()).toMatchObject({ state: 'awaiting-ack', bytes: 0 });
+    expect(f.prepared[0].disposed).toBe(true);
     expect(f.deliveryOutcome.mock.calls.map(([event]) => event.outcome)).toEqual(['requested', 'transfer-finished']);
     f.delegate.acknowledgeStream(7);
     expect(f.deliveryOutcome).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'transport-acknowledged' }));
@@ -258,6 +259,34 @@ describe('finite native recording delegate', () => {
     expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'closed' }));
   });
 
+  it('honors HAP cancellation during pacing and ignores late callbacks for the retired stream', async () => {
+    const f = setup(); f.enable(); await f.delegate.offerDownloaded(source, f.metadata());
+    const controller = new globalThis.AbortController();
+    const stream = f.delegate.handleRecordingStreamRequest(1, controller.signal);
+    await stream.next(); await stream.next();
+    const final = stream.next();
+    controller.abort();
+    await jest.advanceTimersByTimeAsync(0);
+    expect((await final).done).toBe(true);
+    expect(f.prepared[0].dispose).toHaveBeenCalledTimes(1);
+    expect(f.deliveryOutcome.mock.calls.map(([event]) => event.outcome)).toEqual(['requested', 'cancelled']);
+    await f.delegate.offerDownloaded(source, f.metadata('second'));
+    f.delegate.closeRecordingStream(1, 0); f.delegate.acknowledgeStream(1);
+    expect(f.delegate.snapshot().state).toBe('ready');
+  });
+
+  it('paces with elapsed time across a wall clock change', async () => {
+    const f = setup(); f.enable(); await f.delegate.offerDownloaded(source, f.metadata());
+    const stream = f.delegate.handleRecordingStreamRequest(1); await stream.next(); await stream.next();
+    jest.setSystemTime(Date.now() - 60_000);
+    const pending = stream.next();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect((await pending).value?.isLast).toBe(true);
+    await stream.return(undefined);
+    f.delegate.closeRecordingStream(1, 0);
+    expect(f.prepared[0].dispose).toHaveBeenCalledTimes(1);
+  });
+
   it('does not let a retired generator reset the next offer motion state', async () => {
     const f = setup(); f.enable(); await f.delegate.offerDownloaded(source, f.metadata());
     const old = f.delegate.handleRecordingStreamRequest(1); await old.next();
@@ -285,12 +314,24 @@ describe('finite native recording delegate', () => {
     expect(f.delegate.policy.allowed).toBe(false);
   });
 
+  it('rejects a late request even when the expiration callback has not yet run', async () => {
+    const f = setup(); f.enable(); await f.delegate.offerDownloaded(source, f.metadata());
+    const clock = jest.spyOn(globalThis.performance, 'now').mockReturnValue(1_001);
+    try {
+      await expect(f.delegate.handleRecordingStreamRequest(8).next()).rejects.toMatchObject({ reason: HDSProtocolSpecificErrorReason.CANCELLED });
+    } finally { clock.mockRestore(); }
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(f.deliveryOutcome.mock.calls.map(([event]) => event.outcome)).toEqual(['not-requested', 'request-rejected']);
+    expect(f.prepared[0].disposed).toBe(true);
+  });
+
   it('expires an unrequested prepared offer and bounds acknowledgement waits', async () => {
     const f = setup(); f.enable(); await f.delegate.offerDownloaded(source, f.metadata());
     await jest.advanceTimersByTimeAsync(1000);
     expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'not-requested' }));
     expect(f.prepared[0].disposed).toBe(true);
-    expect(await f.delegate.offerDownloaded(source, f.metadata())).toMatchObject({ status: 'ready' });
+    expect(await f.delegate.offerDownloaded(source, f.metadata())).toMatchObject({ status: 'not-offered', reason: 'duplicate' });
+    expect(await f.delegate.offerDownloaded(source, f.metadata('second'))).toMatchObject({ status: 'ready' });
     const stream = f.delegate.handleRecordingStreamRequest(1); await stream.next(); await stream.next();
     const final = stream.next(); await jest.advanceTimersByTimeAsync(1000); await final; await stream.next();
     await jest.advanceTimersByTimeAsync(1000);

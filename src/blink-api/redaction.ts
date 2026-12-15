@@ -93,6 +93,13 @@ export function redactDiagnosticUrl(value: string): string {
     url.username = '';
     url.password = '';
     url.hash = '';
+    if (/^\/api\/v4\/accounts\/\d+\/media$/.test(url.pathname)) {
+      url.pathname = '/api/v4/accounts/<redacted>/media';
+      url.search = '';
+    } else if (/^\/api\/v2\/accounts\/\d+\/media\/clip\/\d+\.mp4$/.test(url.pathname)) {
+      url.pathname = '/api/v2/accounts/<redacted>/media/clip/<redacted>.mp4';
+      url.search = '';
+    }
     for (const key of [...new Set(url.searchParams.keys())]) {
       if (isSensitiveDiagnosticKey(key) || /^(?:error|error_description)$/i.test(key)) {
         url.searchParams.set(key, '<redacted>');

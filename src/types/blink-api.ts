@@ -154,6 +154,7 @@ export interface BlinkDoorbell {
   status?: string;
   serial?: string;
   fw_version?: string;
+  type?: string;
   thumbnail?: string;
   created_at?: string;
   updated_at?: string;
@@ -176,6 +177,7 @@ export interface BlinkOwl {
   status?: string;
   serial?: string;
   fw_version?: string;
+  type?: string;
   thumbnail?: string;
   created_at?: string;
   updated_at?: string;
@@ -279,20 +281,27 @@ export interface BlinkLiveVideoResponse {
 }
 
 /**
- * Media clip from motion detection
- * Source: API Dossier Section 3.9 - GET v4/accounts/{account_id}/media
+ * Account catalog row from POST v4/accounts/{account_id}/media.
+ * A row can describe a recording or a metadata-only event.
  */
 export interface BlinkMediaClip {
-  id: number;
-  camera_id: number;
-  camera_name: string;
+  id: number | string;
+  camera_id?: number;
+  camera_name?: string;
+  device?: string | null;
+  device_id?: number | null;
+  device_name?: string | null;
   network_id: number;
   network_name?: string;
-  thumbnail: string;
-  media: string;
-  created_at: string;
+  thumbnail?: string | null;
+  media?: string | null;
+  created_at?: string | null;
+  clip_start_millis?: string | null;
+  type?: string | null;
+  partial?: boolean | null;
+  no_media_reason?: string | null;
   viewed?: boolean;
-  deleted?: boolean;
+  deleted?: boolean | null;
   device_type?: 'camera' | 'owl' | 'doorbell';
 }
 
@@ -308,7 +317,7 @@ export interface BlinkMediaFilters {
 export interface BlinkMediaQuery {
   startTime?: string;
   endTime?: string;
-  paginationKey?: number | null;
+  paginationKey?: number | string | null;
   filters?: BlinkMediaFilters;
 }
 
@@ -318,6 +327,8 @@ export interface BlinkMediaQuery {
  */
 export interface BlinkMediaResponse {
   media: BlinkMediaClip[];
+  pagination_key?: number | string | null;
+  page_size?: number;
   limit?: number;
   purge_id?: number;
 }

@@ -4,25 +4,27 @@ import { EventEmitter } from 'node:events';
 import type { PlatformAccessory } from 'homebridge';
 import { CameraAccessory } from '../src/accessories/camera';
 import { DoorbellAccessory } from '../src/accessories/doorbell';
+import { OwlAccessory } from '../src/accessories/owl';
 import { snapshotNativeRecordingConfiguration } from '../src/accessories/native-recording-preparation';
 import { resolveStreamingConfig } from '../src/accessories/camera-source';
 import type { BlinkCamerasPlatform } from '../src/platform';
 
-function selectedConfiguration(rate: number): string {
+function selectedConfiguration(rate: number, { profile = 0, level = 2, resolution = [1280, 720, 15],
+  trigger = hap.EventTriggerOption.MOTION }: { profile?: number; level?: number; resolution?: readonly [number, number, number]; trigger?: number } = {}): string {
   const integer = (value: number, bytes = 4) => {
     const data = Buffer.alloc(bytes);
     if (bytes === 8) data.writeBigUInt64LE(BigInt(value)); else data.writeUIntLE(value, 0, bytes);
     return data;
   };
-  const container = hap.encode(1, integer(4000), 2, integer(1, 8), 3, hap.encode(1, 0, 2, hap.encode(1, integer(4000))));
-  const video = hap.encode(1, 0, 2, hap.encode(1, 0, 2, 0, 3, integer(500), 4, integer(1000)),
-    3, hap.encode(1, integer(1280, 2), 2, integer(720, 2), 3, 15));
+  const container = hap.encode(1, integer(4000), 2, integer(trigger, 8), 3, hap.encode(1, 0, 2, hap.encode(1, integer(4000))));
+  const video = hap.encode(1, 0, 2, hap.encode(1, profile, 2, level, 3, integer(500), 4, integer(1000)),
+    3, hap.encode(1, integer(resolution[0], 2), 2, integer(resolution[1], 2), 3, resolution[2]));
   const audio = hap.encode(1, 0, 2, hap.encode(1, 1, 2, 0, 3, rate, 4, integer(32)));
   return hap.encode(1, container, 2, video, 3, audio).toString('base64');
 }
 
 describe('native recording HomeKit assembly', () => {
-  function setup(exposeMotionDetected: boolean, homeKitSecureVideo: boolean, kind: 'camera' | 'doorbell' = 'camera', enableAudio = true) {
+  function setup(exposeMotionDetected: boolean, homeKitSecureVideo: boolean, kind: 'camera' | 'doorbell' | 'owl' = 'camera', enableAudio = true) {
     const accessory = new hap.Accessory('Entry', hap.uuid.generate(`assembly-${exposeMotionDetected}-${homeKitSecureVideo}`));
     const cachedMotion = accessory.addService(hap.Service.MotionSensor, 'Entry Motion Sensor', 'motion-sensor');
     const policyChanged = jest.fn().mockResolvedValue(undefined), apiClient = { enableCameraMotion: jest.fn(), disableCameraMotion: jest.fn() };
@@ -36,7 +38,7 @@ describe('native recording HomeKit assembly', () => {
       getNativeRecordingPreparation: () => ({ admit: (work: () => Promise<unknown>) => work() }),
       nativeRecordingPolicyChanged: policyChanged, nativeRecordingDeliveryOutcome: jest.fn(),
     };
-    const Handler = kind === 'camera' ? CameraAccessory : DoorbellAccessory;
+    const Handler = { camera: CameraAccessory, doorbell: DoorbellAccessory, owl: OwlAccessory }[kind];
     const handler = new Handler(platform as unknown as BlinkCamerasPlatform, accessory as unknown as PlatformAccessory,
       { id: 40, network_id: 20, name: 'Native Entry', enabled: true });
     return { accessory, handler, policyChanged, apiClient, cachedMotion };
@@ -131,11 +133,20 @@ describe('native recording HomeKit assembly', () => {
     const f = setup(true, true, 'doorbell');
     const event = f.accessory.getService(hap.Service.Doorbell)!.getCharacteristic(hap.Characteristic.ProgrammableSwitchEvent);
     const received = jest.fn(); event.on('change', received);
-    (f.handler as DoorbellAccessory).triggerRing();
-    expect(received).toHaveBeenCalledWith(expect.objectContaining({ newValue: hap.Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS }));
-    const trigger = f.accessory.getServiceById(hap.Service.MotionSensor, 'native-recording-motion')!;
-    expect(trigger.getCharacteristic(hap.Characteristic.MotionDetected).value).toBe(false);
-    await f.handler.shutdown();
+    try {
+      const recording = f.accessory.getService(hap.Service.CameraRecordingManagement)!;
+      const delegate = f.handler.getNativeRecordingDelegate()!;
+      await recording.getCharacteristic(hap.Characteristic.Active).handleSetRequest(1);
+      await recording.getCharacteristic(hap.Characteristic.SelectedCameraRecordingConfiguration)
+        .handleSetRequest(selectedConfiguration(hap.AudioRecordingSamplerate.KHZ_16, { trigger: hap.EventTriggerOption.DOORBELL }));
+      expect(delegate.policy).toMatchObject({ recordingActive: true, configured: false, allowed: false });
+      expect(received).not.toHaveBeenCalled();
+      (f.handler as DoorbellAccessory).triggerRing();
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ newValue: hap.Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS }));
+      const trigger = f.accessory.getServiceById(hap.Service.MotionSensor, 'native-recording-motion')!;
+      expect(trigger.getCharacteristic(hap.Characteristic.MotionDetected).value).toBe(false);
+    } finally { await f.handler.shutdown(); }
   });
 
   it.each([false, true])('enforces global audio permission independently of Home recording choices (%s)', async enableAudio => {
@@ -144,7 +155,7 @@ describe('native recording HomeKit assembly', () => {
     const audio = management.getCharacteristic(hap.Characteristic.RecordingAudioActive);
     delegate.updateRecordingConfiguration({
       prebufferLength: 4000, eventTriggerTypes: [1], mediaContainerConfiguration: { type: 0, fragmentLength: 1000 },
-      videoCodec: { type: 0, resolution: [1280, 720, 15], parameters: { profile: 0, level: 0, bitRate: 500, iFrameInterval: 1000 } },
+      videoCodec: { type: 0, resolution: [1280, 720, 15], parameters: { profile: 0, level: 2, bitRate: 500, iFrameInterval: 1000 } },
       audioCodec: { type: 0, samplerate: 1, audioChannels: 1, bitrateMode: 0, bitrate: 32 },
     });
     const set = (characteristic: hap.Characteristic, value: boolean) => new Promise<void>((resolve, reject) => {
@@ -162,23 +173,84 @@ describe('native recording HomeKit assembly', () => {
   });
 
 
-  it('negotiates every advertised recording audio rate within the finite preparation contract', async () => {
-    const f = setup(true, true), delegate = f.handler.getNativeRecordingDelegate()!;
-    const recording = f.accessory.getService(hap.Service.CameraRecordingManagement)!;
-    const offered = recording.getCharacteristic(hap.Characteristic.SupportedAudioRecordingConfiguration).value as string;
-    const codec = hap.decode(hap.decode(Buffer.from(offered, 'base64'))[1]);
-    const rates = Array.from(hap.decode(codec[2])[3]);
-    expect(rates).toEqual([hap.AudioRecordingSamplerate.KHZ_16, hap.AudioRecordingSamplerate.KHZ_24]);
-    const selected = jest.spyOn(delegate, 'updateRecordingConfiguration');
-    for (const rate of rates) {
-      await recording.getCharacteristic(hap.Characteristic.SelectedCameraRecordingConfiguration)
-        .handleSetRequest(selectedConfiguration(rate));
-      const configuration = selected.mock.calls.at(-1)![0]!;
-      expect(configuration.audioCodec.samplerate).toBe(rate);
-      expect(() => snapshotNativeRecordingConfiguration(configuration)).not.toThrow();
-      expect(delegate.policy.configured).toBe(true);
+  it('restores the same configuration and waits for a new selection after upgrade or rollback', async () => {
+    const current = setup(true, true), restored = setup(true, true), upgraded = setup(true, true);
+    const management = (f: typeof current) => f.handler['cameraController'].recordingManagement!;
+    const currentOptions = management(current)['options'];
+    const legacyOptions = { ...currentOptions,
+      video: { ...currentOptions.video, parameters: { ...currentOptions.video.parameters, levels: [0, 1, 2] } } };
+    const legacy = new hap.RecordingManagement(legacyOptions, current.handler.getNativeRecordingDelegate()!, new Set([hap.EventTriggerOption.MOTION]));
+    const rollbackDelegate = jest.fn();
+    const rollback = new hap.RecordingManagement(legacyOptions, {
+      updateRecordingActive: jest.fn(), updateRecordingConfiguration: rollbackDelegate, handleRecordingStreamRequest: async function* () {},
+      closeRecordingStream: jest.fn(),
+    }, new Set([hap.EventTriggerOption.MOTION]));
+    const select = async (target: hap.RecordingManagement) => {
+      await target.recordingManagementService.getCharacteristic(hap.Characteristic.SelectedCameraRecordingConfiguration)
+        .handleSetRequest(selectedConfiguration(hap.AudioRecordingSamplerate.KHZ_16));
+      await target.recordingManagementService.getCharacteristic(hap.Characteristic.Active).handleSetRequest(1);
+      return target.serialize()!;
+    };
+    try {
+      const savedLegacy = await select(legacy);
+      const savedCurrent = await select(management(current));
+      expect(savedCurrent.selectedConfiguration).toBe(savedLegacy.selectedConfiguration);
+      expect(savedCurrent.configurationHash).not.toEqual(savedLegacy.configurationHash);
+
+      management(restored).deserialize(globalThis.structuredClone(savedCurrent));
+      expect(restored.handler.getNativeRecordingDelegate()!.policy.allowed).toBe(true);
+      expect(management(restored).serialize()!.selectedConfiguration).toBe(savedCurrent.selectedConfiguration);
+
+      management(upgraded).deserialize(globalThis.structuredClone(savedLegacy));
+      expect(upgraded.handler.getNativeRecordingDelegate()!.policy).toMatchObject({ recordingActive: true, configured: false, allowed: false });
+      expect(management(upgraded).serialize()!.selectedConfiguration).toBeUndefined();
+      await select(management(upgraded));
+      expect(upgraded.handler.getNativeRecordingDelegate()!.policy.allowed).toBe(true);
+
+      rollback.deserialize(globalThis.structuredClone(savedCurrent));
+      expect(rollback.serialize()).toMatchObject({ recordingActive: true, configurationHash: savedLegacy.configurationHash });
+      expect(rollback.serialize()!.selectedConfiguration).toBeUndefined();
+      expect(rollbackDelegate).not.toHaveBeenCalled();
+      await select(rollback);
+      expect(rollbackDelegate).toHaveBeenCalledTimes(1);
+    } finally {
+      legacy.destroy();
+      rollback.destroy();
+      await Promise.all([current, restored, upgraded].map(f => f.handler.shutdown()));
     }
-    await f.handler.shutdown();
   });
 
+  it.each(['camera', 'doorbell', 'owl'] as const)('accepts every advertised %s video and audio combination through HAP', async kind => {
+    const f = setup(true, true, kind), delegate = f.handler.getNativeRecordingDelegate()!;
+    const management = f.accessory.getService(hap.Service.CameraRecordingManagement)!;
+    const supported = (characteristic: typeof hap.Characteristic.SupportedVideoRecordingConfiguration) =>
+      Buffer.from(management.getCharacteristic(characteristic).value as string, 'base64');
+    const video = hap.decodeWithLists(hap.decode(supported(hap.Characteristic.SupportedVideoRecordingConfiguration))[1]);
+    const parameters = hap.decode(video[2] as Buffer);
+    const profiles = [...parameters[1]], levels = [...parameters[2]];
+    const resolutions = (video[3] as Buffer[]).map(value => {
+      const attributes = hap.decode(value);
+      return [attributes[1].readUInt16LE(), attributes[2].readUInt16LE(), attributes[3][0]] as const;
+    });
+    const audio = hap.decode(hap.decode(supported(hap.Characteristic.SupportedAudioRecordingConfiguration))[1]);
+    const rates = [...hap.decode(audio[2])[3]];
+    const camera = hap.decode(supported(hap.Characteristic.SupportedCameraRecordingConfiguration));
+    const selected = jest.spyOn(delegate, 'updateRecordingConfiguration');
+    try {
+      expect([profiles, levels]).toEqual([[0, 1, 2], [2]]);
+      expect(resolutions).toEqual([[1920, 1080, 30], [1920, 1080, 15], [1280, 720, 30], [1280, 720, 15]]);
+      expect(rates).toEqual([hap.AudioRecordingSamplerate.KHZ_16, hap.AudioRecordingSamplerate.KHZ_24]);
+      expect(camera[2].readBigUInt64LE()).toBe(BigInt(hap.EventTriggerOption.MOTION));
+      for (const profile of profiles) for (const level of levels) for (const resolution of resolutions) for (const rate of rates) {
+        await management.getCharacteristic(hap.Characteristic.SelectedCameraRecordingConfiguration)
+          .handleSetRequest(selectedConfiguration(rate, { profile, level, resolution }));
+        const configuration = selected.mock.calls.at(-1)![0]!;
+        expect(configuration.videoCodec).toMatchObject({ resolution, parameters: { profile, level } });
+        expect(configuration.audioCodec.samplerate).toBe(rate);
+        expect(() => snapshotNativeRecordingConfiguration(configuration)).not.toThrow();
+        expect(delegate.policy.configured).toBe(true);
+      }
+      expect(selected).toHaveBeenCalledTimes(24);
+    } finally { await f.handler.shutdown(); }
+  });
 });

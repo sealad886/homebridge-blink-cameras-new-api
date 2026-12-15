@@ -14,6 +14,9 @@ export interface NativeRecordingObservation {
 export interface NativeRecordingJob {
   observation: NativeRecordingObservation;
   eligibleAt: number;
+  deadline?: number;
+  scanStartedAt?: number;
+  latestAlertAt?: number;
   attempts: number;
   cameraGeneration: number;
   cancelled?: boolean;
@@ -38,6 +41,8 @@ export interface NativeRecordingAcquisition {
   expiresAt: number;
   moduleId: string;
   observation: NativeRecordingObservation;
+  /** Newest alert covered by this scan. */
+  latestAlertAt: number;
   /** One-based availability attempt. */
   attempt: number;
   /** Combine this fence with current HomeKit permission before local delivery. */
@@ -48,12 +53,8 @@ export type NativeRecordingTerminalResult =
   | { status: 'missing' }
   | { status: 'skipped' }
   /** One catalog has more work for this wake. Give other ready cameras a turn. */
-  | { status: 'continue'; eligibleAt: number }
-  | {
-    status: 'retrieved';
-    /** Other event IDs proven to refer to this clip on the same camera/module. */
-    satisfiedEventIds?: readonly string[];
-  };
+  | { status: 'continue'; eligibleAt: number; scanStartedAt?: number }
+  | { status: 'retrieved' | 'empty' };
 
 /** Local abandonment is distinct from verified provider completion. */
 export type NativeRecordingAcquisitionResult = NativeRecordingTerminalResult | { status: 'unresolved' } | { status: 'abandoned' }
@@ -63,7 +64,7 @@ export type NativeRecordingAcquisitionResult = NativeRecordingTerminalResult | {
 export interface NativeRecordingJobResult {
   observation: NativeRecordingObservation;
   attempts: number;
-  outcome: 'retrieved' | 'exhausted' | 'cancelled' | 'expired' | 'abandoned';
+  outcome: 'retrieved' | 'empty' | 'coalesced' | 'exhausted' | 'cancelled' | 'expired' | 'abandoned';
 }
 
 export interface NativeRecordingCoordinatorOptions {
@@ -84,6 +85,8 @@ export interface NativeRecordingCoordinatorOptions {
   maxJobAgeMs?: number;
   /** Local readiness/cooldown only; must not send provider requests. */
   earliestAcquisitionAt?: (observation: NativeRecordingObservation) => number;
+  /** A shared listing may cover just one of two otherwise eligible alerts. */
+  canCoalesce?: (first: NativeRecordingObservation, other: NativeRecordingObservation) => boolean;
   /** Local receipt cleanup only; no provider requests or retries. */
   onOperationAbandoned?: () => Promise<void>;
 }
@@ -156,7 +159,7 @@ export class NativeRecordingCoordinator {
       return 'capacity';
     }
     this.queue.push({ observation: cloneObservation(event), eligibleAt: Math.max(Date.now(), event.occurredAt + this.initialDelayMs),
-      attempts: 0, cameraGeneration });
+      attempts: 0, cameraGeneration, deadline: event.occurredAt + this.maxJobAgeMs });
     this.remember(key);
     await this.persist();
     this.schedule();
@@ -265,12 +268,16 @@ export class NativeRecordingCoordinator {
       this.timer = undefined;
       void this.run().catch(error => this.options.onError(asError(error)));
     }, Math.min(2_147_483_647, Math.max(0, (this.operation ? this.operationExpiry() : Math.min(...this.queue.map(job =>
-      Math.min(this.eligibleAt(job), job.observation.occurredAt + this.maxJobAgeMs)))) - Date.now())));
+      Math.min(this.eligibleAt(job), this.deadline(job))))) - Date.now())));
+  }
+
+  private deadline(job: NativeRecordingJob): number {
+    return Math.min(job.deadline ?? Infinity, (job.latestAlertAt ?? job.observation.occurredAt) + this.maxJobAgeMs);
   }
 
   private operationExpiry(now = Date.now()): number {
     const expiry = Math.min(this.operation!.startedAt + REMOTE_OPERATION_LEASE_MS,
-      this.queue[0].observation.occurredAt + this.maxJobAgeMs);
+      this.deadline(this.queue[0]));
     return isRemoteOperationLeaseActive(expiry, now) ? expiry : now;
   }
 
@@ -297,7 +304,7 @@ export class NativeRecordingCoordinator {
       } finally { this.abandoning = false; this.schedule(); }
       return;
     }
-    const expiredIndex = this.queue.findIndex(job => Date.now() >= job.observation.occurredAt + this.maxJobAgeMs);
+    const expiredIndex = this.queue.findIndex(job => Date.now() >= this.deadline(job));
     if (expiredIndex !== -1) {
       const [job] = this.queue.splice(expiredIndex, 1);
       await this.persist();
@@ -322,6 +329,22 @@ export class NativeRecordingCoordinator {
       this.schedule();
       return;
     }
+    // Once grouped, even deferral cannot reopen the group and extend its deadline.
+    const coalesced: NativeRecordingJob[] = [];
+    if (!job.attempts && job.scanStartedAt === undefined && job.latestAlertAt === undefined) {
+      for (let i = this.queue.length - 1; i > 0; --i) {
+        const other = this.queue[i];
+        if (!other.attempts && other.scanStartedAt === undefined && other.latestAlertAt === undefined && other.eligibleAt <= Date.now()
+          && other.observation.cameraId === job.observation.cameraId && other.observation.moduleId === job.observation.moduleId
+          && other.cameraGeneration === job.cameraGeneration
+          && (this.options.canCoalesce?.(job.observation, other.observation) ?? true)) {
+          // The shared scan still owes the later alert its original availability window.
+          job.deadline = Math.max(this.deadline(job), this.deadline(other));
+          job.latestAlertAt = Math.max(job.latestAlertAt ?? job.observation.occurredAt, other.latestAlertAt ?? other.observation.occurredAt);
+          coalesced.push(...this.queue.splice(i, 1));
+        }
+      }
+    }
     job.attempts++;
     const operation: NativeRecordingOperation = {
       operationId: randomUUID(), jobKey: eventKey(job.observation), startedAt: Date.now(), status: 'active',
@@ -333,6 +356,9 @@ export class NativeRecordingCoordinator {
     try {
       // Persist before dispatch, including before a potentially lost acknowledgement.
       await this.persist();
+      for (const other of coalesced) {
+        this.options.onJobFinished({ observation: other.observation, attempts: 0, outcome: 'coalesced' });
+      }
       if (this.stopped || this.storageError || this.operation !== operation || job.cancelled) {
         return;
       }
@@ -341,6 +367,7 @@ export class NativeRecordingCoordinator {
       const result = await this.options.acquire({
         operationId: operation.operationId, expiresAt: this.operationExpiry(), moduleId: job.observation.moduleId,
         observation: cloneObservation(job.observation), attempt: job.attempts,
+        latestAlertAt: job.latestAlertAt ?? job.observation.occurredAt,
         cameraGeneration: job.cameraGeneration,
       }, controller.signal);
       if (!this.stopped && this.operation === operation && (result.status === 'deferred' || !this.storageError)) {
@@ -375,7 +402,7 @@ export class NativeRecordingCoordinator {
 
   private async finishAttempt(result: NativeRecordingTerminalResult | { status: 'abandoned' }): Promise<void> {
     const job = this.queue[0];
-    if (!['missing', 'retrieved', 'continue', 'skipped', 'abandoned'].includes(result.status)) {
+    if (!['missing', 'retrieved', 'empty', 'continue', 'skipped', 'abandoned'].includes(result.status)) {
       throw new Error('A verified terminal acquisition result is required');
     }
     this.operation = undefined;
@@ -387,6 +414,7 @@ export class NativeRecordingCoordinator {
     } else if (result.status === 'continue') {
       this.queue.shift();
       job.eligibleAt = Math.max(Date.now(), result.eligibleAt);
+      job.scanStartedAt = result.scanStartedAt;
       job.attempts--;
       this.queue.push(job);
     } else if (result.status === 'missing' && job.attempts <= this.maxRetries) {
@@ -396,20 +424,7 @@ export class NativeRecordingCoordinator {
     } else {
       this.queue.shift();
       finished.push({ observation: cloneObservation(job.observation), attempts: job.attempts,
-        outcome: result.status === 'retrieved' ? 'retrieved' : result.status === 'skipped' ? 'cancelled' : result.status === 'abandoned' ? 'abandoned' : 'exhausted' });
-      if (result.status === 'retrieved' && result.satisfiedEventIds?.length) {
-        const related = new Set(result.satisfiedEventIds.slice(0, this.maxQueuedJobs));
-        for (let index = 0; index < this.queue.length;) {
-          const candidate = this.queue[index];
-          if (candidate.observation.moduleId === job.observation.moduleId && candidate.observation.cameraId === job.observation.cameraId
-            && related.has(candidate.observation.eventId)) {
-            this.queue.splice(index, 1);
-            finished.push({ observation: cloneObservation(candidate.observation), attempts: candidate.attempts, outcome: 'retrieved' });
-          } else {
-            index++;
-          }
-        }
-      }
+        outcome: result.status === 'skipped' ? 'cancelled' : result.status === 'missing' ? 'exhausted' : result.status });
     }
     await this.persist();
     for (const completion of finished) {
@@ -465,6 +480,10 @@ export class NativeRecordingCoordinator {
     const restored = new Set<string>();
     for (const job of saved.queue) {
       if (!this.validObservation(job.observation) || !this.moduleIds.has(job.observation.moduleId)
+        || (job.deadline !== undefined && (!Number.isFinite(job.deadline) || job.deadline <= job.observation.occurredAt))
+        || (job.latestAlertAt !== undefined && (!Number.isFinite(job.latestAlertAt) || job.latestAlertAt < job.observation.occurredAt
+          || (job.deadline !== undefined && job.latestAlertAt >= job.deadline)))
+        || (job.scanStartedAt !== undefined && (!Number.isSafeInteger(job.scanStartedAt) || job.scanStartedAt < 0))
         || !Number.isFinite(job.eligibleAt) || !Number.isInteger(job.attempts) || job.attempts < 0 || job.attempts > 101
         || !Number.isSafeInteger(job.cameraGeneration) || job.cameraGeneration < 0
         || (job.cancelled !== undefined && typeof job.cancelled !== 'boolean')
@@ -500,6 +519,7 @@ export class NativeRecordingCoordinator {
   }
 
   private eligibleAt(job: NativeRecordingJob): number {
+    if (job.eligibleAt > Date.now()) return job.eligibleAt;
     const local = this.options.earliestAcquisitionAt?.(cloneObservation(job.observation)) ?? 0;
     if (!Number.isSafeInteger(local) || local < 0) throw new Error('Invalid local acquisition readiness');
     return Math.max(job.eligibleAt, local);

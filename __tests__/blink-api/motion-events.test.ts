@@ -163,3 +163,40 @@ describe('offset-bearing Blink timestamps', () => {
     expect(parseBlinkOffsetTimestamp(timestamp)).toBeNull();
   });
 });
+
+describe('APK61 doorbell presses', () => {
+  const doorbell = device({ target: 'doorbell', cameraId: 'doorbell:40' });
+  const press = (data: Record<string, string> = {}) => message({
+    category: 'MEDIA', event_type: 'BUTTON_PRESS', target: 'doorbell', account_id: '10', tier: 'e006',
+    created_at: '2026-11-09T07:00:00.123+01:00', ...data,
+  });
+
+  it('returns only a press for the canonical doorbell and preserves the offset time in UTC', () => {
+    expect(decodeBlinkMotionMessage(press({ command: '123', video: '234', camera_name: 'untrusted display label' }),
+      context([device(), doorbell]))).toEqual({
+      status: 'press', device: doorbell, occurredAt: Date.parse('2026-11-09T06:00:00.123Z'),
+    });
+  });
+
+  it('requires a unique doorbell in the authenticated account when the network is omitted', () => {
+    const input = press(); const data = { ...input.data }; delete data.network;
+    expect(decodeBlinkMotionMessage({ ...input, data }, context([doorbell])).status).toBe('press');
+    expect(decodeBlinkMotionMessage({ ...input, data }, context([doorbell, { ...doorbell, networkId: 22 }])))
+      .toEqual({ status: 'ignored', reason: 'unknown-device' });
+    expect(decodeBlinkMotionMessage(input, { ...context(), resolveDevice: () => ({ ...doorbell, networkId: 22 }) }))
+      .toEqual({ status: 'ignored', reason: 'invalid-device-binding' });
+  });
+
+  it.each([
+    [{ target: 'camera' }, 'unsupported-event'],
+    [{ category: 'motion' }, 'unsupported-event'],
+    [{ event_type: 'cv_motion' }, 'unsupported-event'],
+    [{ network: '22' }, 'unknown-device'],
+    [{ account_id: '11' }, 'foreign-scope'],
+    [{ tier: 'u034' }, 'foreign-scope'],
+    [{ created_at: '2026-11-09T07:00:00.123' }, 'invalid-message'],
+  ] as const)('rejects a press outside its proven scope: %p', (input, reason) => {
+    expect(decodeBlinkMotionMessage(press(input), context([doorbell, device({ target: 'camera' })])))
+      .toEqual({ status: 'ignored', reason });
+  });
+});

@@ -2,10 +2,12 @@
 
 Date: 9 November 2026
 
+Updated 15 December 2026 for the saved-clip scanning pilot.
+
 The original host tests and independent review passed. An owned receiver
 received a fresh native motion event. The [original evidence ledger](../plans/event-driven-hsv-redesign.md)
 records that checkpoint. For the current media backend see [ADR-008](008-external-ffmpeg.md).
-The [release guide](../RELEASE.md) covers installed-package and physical acceptance.
+The [release guide](../RELEASE.md) defines the current plugin test and release gates.
 This supersedes the motion polling decision in [ADR-002](002-motion-detection.md).
 
 ## Problem and evidence
@@ -47,7 +49,7 @@ flowchart LR
   V --> M[Public Motion Detected sensor]
   V --> Q[Ready FIFO]
   Q --> C[Shared account command admission]
-  C --> B[Official native-storage workflow]
+  C --> B[Scoped USB or cloud listing and retrieval]
   B --> F[Private completed video]
   F --> W[External FFmpeg prepares the completed clip]
   W --> R[Internal recording trigger]
@@ -62,7 +64,8 @@ local conversion callback into provider acquisition.
 | Responsibility | Canonical implementation |
 | --- | --- |
 | Client-side push identity and verified Google transport | `src/blink-api/fcm/` |
-| Payload time/device interpretation and catalog matching | `motion-events.ts`, `native-clip-matcher.ts` |
+| Payload time/device interpretation and USB clip selection | `motion-events.ts`, `native-clip-matcher.ts` |
+| Scoped cloud listing and clip retrieval | Existing `BlinkApi` client |
 | Event deduplication, delay, ready order and retry limits | `NativeRecordingCoordinator` |
 | Exact preparation/status/result protocol and durable operation receipt | `NativeStorageOwner` |
 | Account-wide admission for storage, controls and manual Live View | Existing `BlinkApi` command queue and combined remote-operation ownership |
@@ -87,10 +90,10 @@ Blink update is one JSON POST to the current client's regional
 cache. Scope is checked again after asynchronous authentication and immediately
 before dispatch. An unchanged token does not trigger another Blink update.
 
-One account receiver serves either consumer: any exposed motion sensor OR any
-camera configured for HomeKit recording. Motion-only operation creates no USB
-jobs. HSV-only operation keeps the receiver active when the public sensor is
-hidden. Neither option changes Blink arming, motion enablement or video quality.
+One account receiver serves exposed motion sensors, published doorbell presses,
+and cameras configured for HomeKit recording. Recorder opt-in is independent of
+public alert settings. These controls leave Blink arming, motion enablement,
+and video quality unchanged.
 The public sensor name is `<camera display name> Motion Detected`; the existing
 MotionSensor service subtype and accessory identity are retained.
 
@@ -134,14 +137,22 @@ consumer delivery cannot be qualified. It would require explicit device access,
 reliable notification identity/time semantics and authenticated local delivery.
 No relay is installed, and no generic Blink SSE/webhook endpoint is claimed.
 
-## Validate observations and match actual catalog metadata
+## Validate observations and select saved clips
 
 Native USB notifications use `category=motion`, `event_type=cam2sm_motion` and
-camera/target/network/`created_at` fields. The notification handler does not itself
-prepare USB media or establish a saved clip. Native jobs require a real,
-unambiguous discovered Sync Module association. `cloud_motion` can report public
-motion without a network field or Sync binding; it does not schedule native USB
-work. The app's early-media signal is not treated as proof of completed storage.
+camera/target/network/`created_at` fields. USB jobs require an unambiguous
+discovered Sync Module association. Qualified `cloud_motion` notifications
+schedule the cloud route for discovered cameras, Minis, and doorbells. Bind
+route and scope on admission. A temporary provider error keeps work on that
+route. A notification supplies a camera and time to start discovery. Clip
+availability comes from the listing.
+
+The pilot schedules recording acquisition on motion. An authenticated
+`button_press` for a discovered doorbell updates its existing HomeKit Doorbell
+service independently of motion exposure. Public push alerts require a source
+time at most 60 seconds old and at or before the current time. The runtime
+persists the press checkpoint before ringing. Presses create no recording
+acquisition job, and a recovered video creates no public alert.
 
 Account/client/tier come from the authenticated receiver context. Optional wire
 scope fields must agree when present. Resolve raw provider IDs and exact targets
@@ -150,17 +161,20 @@ foreign, malformed or unsupported observations rather than querying settings
 for each event. Notification `created_at` is an offset-bearing instant; it is
 not a measured physical PIR or completed-file timestamp.
 
-The inspected USB catalog exposes `network_id`, native `device_name`, clip ID,
-`created_at` and an opaque media URL. Match a unique canonical camera/time
-candidate within configured tolerance. Accept the authoritative full raw camera
-name or its nonempty, case-sensitive ASCII-alphanumeric compacted form observed
-in USB catalogs. Compare catalog text exactly; do not compact arbitrary incoming
-names or infer identity from partial names. Reject overlapping raw/compacted
-aliases across the full scoped inventory, including excluded cameras, and reject
-equal candidates. Keep provider clip identities unchanged for consumed-media
-tracking. Home display aliases do not identify physical clips. Do not invent a
-filename timestamp from an API URL. Full explicit-offset timestamps establish
-the actual comparison; unsupported time-only filenames cannot substitute.
+The USB catalog exposes `network_id`, native `device_name`, clip ID, offset-bearing
+`created_at`, and an opaque media URL. Compare exactly against the authoritative
+native name or its nonempty, case-sensitive ASCII-alphanumeric compacted form.
+Refuse overlapping names across the full scoped inventory, including excluded
+cameras, and conflicting reuse of a clip ID. Keep scoped provider clip identities
+for deduplication independently of changing manifest IDs.
+
+The cloud path uses the filtered account media POST on the existing Blink
+client. Qualify each row against the discovered device scope. Require an
+offset-bearing `clip_start_millis` and an account-scoped MP4 path on the authenticated
+Blink API origin. Reject uncertain device scope, missing capture time, and
+unsupported media locations. Catalog discovery stays bounded, and each
+download uses its validated same-origin path. A cloud job has no USB command fallback.
+Current cloud evidence is limited to the source contract and offline tests.
 
 Later homescreen discovery refreshes the complete native matching inventory,
 including excluded cameras, and the eligible motion consumer bindings. Changes
@@ -175,10 +189,10 @@ registration lifecycle and may require a child-bridge restart.
 
 ## Delayed jobs, fairness and bounded reuse
 
-Each distinct provider event receives its own scheduled job; repeated delivery of
-one event is deduplicated before acquisition. The defaults are a 60-second initial
-delay, five seconds between missing-clip retries and ten retries after the first
-attempt. The configured initial delay applies to each accepted event.
+Each accepted motion notification schedules bounded camera work. Repeated
+delivery of one event is deduplicated before acquisition. The first scan uses
+the configured delay, normally 60 seconds. Scans can share discovery within
+their source scope while keeping each camera's own permission boundary.
 
 Use a bounded ready FIFO. Select the first currently eligible job in queue order
 and persist it at the head before dispatch. A terminal missing result moves that
@@ -188,30 +202,24 @@ operation still blocks all provider dispatch; fairness never bypasses that fence
 Expire undispatched old jobs and report exhaustion/capacity rejection visibly.
 A local expiry never completes an accepted remote operation.
 
-Reuse an already completed scoped catalog for a positive match. A missing retry
-must respect the separate per-module catalog preparation cooldown, default
-60 seconds. The 2.0.2 beta allows zero routine spacing. Even then, an
-explicit refusal or completed busy command defers further attempts for the
-module. See [queue timing and storage](../configuration.md#queue-timing-and-storage)
-for the independent retry delay, backoff, and operation lease.
-Clip deduplication uses account/module/clip/native-camera/capture
-identity independently of changing manifest IDs. Compare the original timestamps
-within the configured tolerance in both directions. For an earlier clip, require
-a catalog started at or after the alert and a single pending candidate whose
-lead is at least the camera's `clip_length` from normal discovery. If unavailable,
-use the five-second minimum in [Blink's motion clip settings](https://support.blinkforhome.com/en_US/new-device-layout-settings).
-This is a conservative timing check. Early termination can shorten a recording,
-and a push carries no reliable USB clip ID.
+For a fresh scan, the inclusive lower bound is the later of permission start
+and scan start minus lookback. The upper bound is scan start. Drain unseen
+scoped videos in capture order, including saved manual clips. A reusable
+catalog can supply eligible backlog. A prior scan cannot close a later alert's
+scan. Deduplication is per scoped video and preserves distinct videos sharing
+the same capture time. Home transport does not affect clip identity.
 
-Count earlier candidates against the set of clips already indexed when the
-catalog arrived. Two alerts sharing a catalog see the same candidate history
-even if one downloads a clip before the other runs. Only the event that
-successfully indexed the download can claim that earlier clip. Remember a match while draining later clips in capture order. Multiple
-plausible earlier candidates remain ambiguous after downloading the first.
-Remember the newest capture time in that group for this alert. A later catalog
-can still supply a single qualifying recording captured after the group.
-Missing and ambiguous events retain the existing bounded retries. This adds
-no configuration requests or writes to Blink.
+A scan with no eligible clips or a backlog entirely before the alert can
+schedule one shared follow-up. Honor retry budget, delay, source spacing,
+provider cooldown, and the job deadline. Active Home transfers proceed
+independently. Routine spacing is per USB module and shared across the account's
+cloud route. Setting it to zero leaves refusal and busy
+cooldowns in force. [Queue timing and storage](../configuration.md#queue-timing-and-storage)
+
+Historical matching used a 15-second tolerance and the configured clip length
+to identify a single candidate for an alert. One tested installation had
+clip-to-notification differences of 18–19 seconds. The current pilot uses the
+scan window, with an unset lookback inheriting the job age.
 
 Local pressure defers new optional work. Source files are bounded individually
 and in the owned cache; each camera has at most one prepared/active recording.
@@ -249,6 +257,7 @@ A refused status GET is never proof that the preceding POST was refused.
 | New/rotated owned push token | One current-client metadata POST; none for unchanged tokens |
 | Catalog preparation | One empty POST, at most 30 total known-parent status GETs at two-second spacing, then one first-child catalog GET on success |
 | Selected clip | One empty POST, at most 30 total known-command status GETs, then one validated provider-returned file GET on success |
+| Cloud discovery and download | Up to eight filtered account media POST pages within the frozen scan window, then one same-origin media GET per selected clip |
 | Ordinary accepted command | Its existing workflow, with a durable total status-read ceiling of 60; deadline expiry retains uncertainty without an indefinite local veto |
 | Known-command recovery | At most one remaining-budget GET per known pending command; no replacement POST, catalog/file retrieval or guessed `/done` |
 | Local conversion, HAP callbacks and cache expiry | No new acquisition requests |
@@ -279,9 +288,10 @@ HAP's [0.14.0 recording delegate](https://github.com/homebridge/HAP-NodeJS/blob/
 accepts initialization and media packets, not a URL/file-import command. Announce
 internal recording motion only after local preparation, then answer the Home
 hub's request with paced finite packets and one final marker. Public motion
-follows provider delivery independently of media preparation. A hub ACK
-establishes transport acknowledgement, not iCloud retention, historic timeline
-insertion or true pre-event video.
+follows provider delivery independently of media preparation. A hub ACK records
+transport acknowledgement. Expiry or closure after publication retires the
+offer, and the next eligible clip can proceed without reoffering that clip or
+asking Blink for more media.
 
 Capture Home recording/camera/audio policy before acquisition and recheck it
 through download, preparation, offer and stream. Revocation cancels local demand
@@ -321,16 +331,21 @@ retry delay. Binding/readiness is informational, faults and required recovery
 are warnings, and other transitions are debug detail.
 Private provider URLs and credential-bearing state are not public logs or UI data.
 
-## Remaining acceptance boundaries
+## Plugin acceptance
 
-The ledger owns final combined test/review receipts, exact artifact identity and
-physical acceptance. Required physical evidence separates actual provider motion,
-new USB clip contents, bounded retrieval, Home request/transport and retained,
-playable Home recording. Static APK traces and local suites cannot prove the
-original outage's cause or continued native recording under the candidate.
+Use fixtures to check fresh public alerts, scoped discovery, clip selection,
+local preparation, scheduling, cancellation, and finite Home transport.
+Unrequested and closed offers are terminal outcomes for their clips. Require
+the queue to advance without another offer or provider discovery for that
+outcome. The acceptance gate ends at plugin behavior exercised with simulated
+Blink and HAP clients. Record the exact source, tests, and scenarios exercised.
+
+The original ledger preserves historical observations under their tested
+versions. The original USB lock's physical cause remains unresolved, and live
+Blink cloud compatibility has yet to be demonstrated.
 
 The app's native live-view shutdown bytes remain unresolved; this acquisition
 design does not use continuous Live View. A failed manual view retirement remains
-owned until supported terminal evidence is available. Private protocol changes,
-unmeasured motion-to-file timing and delayed Home retention remain explicit
-limits rather than speculative recovery traffic.
+owned until supported terminal evidence is available. Private protocol changes
+and unmeasured motion-to-file timing limit what can be inferred from the
+plugin's results.

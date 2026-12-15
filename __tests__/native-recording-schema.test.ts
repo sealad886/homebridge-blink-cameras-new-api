@@ -29,14 +29,24 @@ it('validates explicit per-camera choices and rejects invalid motion/HSV values'
 it.each(Object.entries(NATIVE_RECORDING_CONFIG_FIELDS))('keeps %s defaults and range consistent with runtime validation', (key, rule) => {
   const defaults: Record<string, unknown> = { name: 'Blink', nativeRecording: {} };
   expect(validate(defaults)).toBe(true);
-  expect(defaults.nativeRecording).toMatchObject({ [key]: rule.default });
+  if (rule.default === undefined) expect(defaults.nativeRecording).not.toHaveProperty(key);
+  else expect(defaults.nativeRecording).toMatchObject({ [key]: rule.default });
   for (const accepted of [rule.minimum, rule.maximum]) {
     const input = { initialDelaySeconds: 0, maxJobAgeSeconds: 86400, [key]: accepted };
     expect(validate({ name: 'Blink', nativeRecording: input })).toBe(true);
     expect(() => resolveNativeRecordingConfig(input)).not.toThrow();
   }
-  for (const rejected of [rule.minimum - 1, rule.maximum + 1, rule.default + 0.5, 'invalid']) {
+  for (const rejected of [rule.minimum - 1, rule.maximum + 1, rule.minimum + 0.5, 'invalid']) {
     expect(validate({ name: 'Blink', nativeRecording: { [key]: rejected } })).toBe(false);
     expect(() => resolveNativeRecordingConfig({ [key]: rejected } as never)).toThrow();
   }
+});
+
+it('preserves inherited lookback and accepts retired tolerance as opaque configuration', () => {
+  const input = { maxJobAgeSeconds: 600, matchToleranceSeconds: 'retired' };
+  expect(document.schema.properties.nativeRecording.properties).not.toHaveProperty('matchToleranceSeconds');
+  expect(validate({ name: 'Blink', nativeRecording: input })).toBe(true);
+  expect(input).not.toHaveProperty('clipLookbackSeconds');
+  expect(input.matchToleranceSeconds).toBe('retired');
+  expect(resolveNativeRecordingConfig(input).clipLookbackMs).toBe(600_000);
 });

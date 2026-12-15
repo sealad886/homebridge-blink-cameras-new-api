@@ -563,6 +563,119 @@ media.each([...([500000, 700000, 1000000].flatMap(gapUs => [false, true].map(aud
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
   }, 20000);
 
+media.each([[1280, 720, 15], [1280, 720, 30], [1920, 1080, 15], [1920, 1080, 30]] as const)(
+  'encodes a negotiated Level 4.0 recording at %sx%s and %s fps', async (width, height, fps) => {
+    const directory = await fs.mkdtemp(join(tmpdir(), 'blink-recording-hd-')), file = join(directory, 'source.mp4');
+    try {
+      const rate = fps === 15 ? 16000 : 24000;
+      execute(['-f', 'lavfi', '-i', `testsrc2=size=${width}x${height}:rate=${fps}:duration=1`,
+        '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=${rate}:duration=1`,
+        '-c:v', 'libx264', '-threads:v', '1', '-preset', 'ultrafast', '-bf', '0', '-c:a', 'aac', file]);
+      await fs.chmod(file, 0o600);
+      const source = await fs.readFile(file), memory = new NativeRecordingMemoryBudget();
+      const selected = configuration(rate);
+      selected.videoCodec.resolution = [width, height, fps];
+      selected.videoCodec.parameters = { profile: 2, level: 2, bitRate: 500, iFrameInterval: 1000 };
+      jest.mocked(spawnExternalFfmpeg).mockImplementation(jest.requireActual('../src/accessories/external-ffmpeg').spawnExternalFfmpeg);
+      const prepared = await prepareNativeRecording({ filePath: file, expectedBytes: source.length, expectedSha256: createHash('sha256').update(source).digest('hex') },
+        selected, true, new globalThis.AbortController().signal, { ffmpegPath: ffmpeg!, memory, admit: work => work() });
+      try {
+        expect(prepared.durationMs).toBeCloseTo(1000, 2);
+        expect(prepared.recovery).toBeUndefined();
+        const avc = prepared.initialization.indexOf('avcC');
+        expect(avc).toBeGreaterThan(0);
+        expect(prepared.initialization[avc + 7]).toBe(40);
+        const output = Buffer.concat([prepared.initialization, ...prepared.fragments.map(fragment => fragment.data)]);
+        const frames = execute(['-xerror', '-i', 'pipe:0', '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'rawvideo', '-threads:v', '1',
+          '-fps_mode:v', 'passthrough', '-enc_time_base:v', '1/1000000', '-c:a', 'pcm_f32le', '-f', 'framecrc', 'pipe:1'], output).toString();
+        expect(frames).toContain(`#dimensions 0: ${width}x${height}`);
+        expect(frames).toContain(`#sample_rate 1: ${rate}`);
+        expect(frames.split('\n').filter(line => /^0,/.test(line))).toHaveLength(fps);
+        expect(frames.split('\n').filter(line => /^1,/.test(line)).length).toBeGreaterThan(14);
+      } finally { prepared.dispose(); }
+      expect(memory.bytes).toBe(0);
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+  }, 20000);
+
+media.each([15, 30].flatMap(fps => [false, true].map(audio => ({ fps, audio }))))(
+  'preserves real gaps around metadata-only samples at $fps fps, audio $audio', async ({ fps, audio }) => {
+    const directory = await fs.mkdtemp(join(tmpdir(), 'blink-recording-drop-metadata-'));
+    try {
+      const drops = new Set([2, fps - 1, fps, fps + 1, fps + 3, 2 * fps - 1, 2 * fps, 2 * fps + 1, 2 * fps + 3, 3 * fps - 2]);
+      let controlAudio: string[] = [];
+      for (const combined of [false, true]) {
+        const file = join(directory, combined ? 'combined.mp4' : 'clean.mp4');
+        const filter = combined ? `select='not(${[...drops].map(frame => `eq(n,${frame})`).join('+')})'` : 'null';
+        execute(['-f', 'lavfi', '-i', `testsrc2=size=320x180:rate=${fps}:duration=3`, '-f', 'lavfi', '-i',
+          'sine=frequency=440:sample_rate=16000:duration=3', '-vf', filter, '-fps_mode:v', 'passthrough', '-enc_time_base:v', `1/${fps}`,
+          '-c:v', 'libx264', '-threads', '1', '-preset', 'ultrafast', '-bf', '0', '-c:a', 'aac', '-ar', '16000', '-ac', '1', '-f', 'mp4', file]);
+        if (combined) {
+          const mutator = pathToFileURL(join(process.cwd(), '.github/scripts/external-recording-check.mjs')).href;
+          const bytes = execFileSync(process.execPath, ['--input-type=module', '-e',
+            'import {readFileSync} from "node:fs"; import {mutateRecordingFixture} from ' + JSON.stringify(mutator) + ';' +
+            'process.stdout.write(mutateRecordingFixture(readFileSync(0), {metadataEvery: 5}));'],
+          { input: await fs.readFile(file), timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+          await fs.writeFile(file, bytes);
+        }
+        await fs.chmod(file, 0o600);
+        const source = await fs.readFile(file), memory = new NativeRecordingMemoryBudget();
+        const selected = configuration();
+        selected.videoCodec.resolution = [320, 180, fps];
+        jest.mocked(spawnExternalFfmpeg).mockClear().mockImplementation(jest.requireActual('../src/accessories/external-ffmpeg').spawnExternalFfmpeg);
+        const prepared = await prepareNativeRecording({ filePath: file, expectedBytes: source.length, expectedSha256: createHash('sha256').update(source).digest('hex') },
+          selected, audio, new globalThis.AbortController().signal, { ffmpegPath: ffmpeg!, memory, admit: work => work() });
+        try {
+          const calls = jest.mocked(spawnExternalFfmpeg).mock.calls.map(([, args]) => args);
+          expect(calls.filter(args => args.includes('libx264'))).toHaveLength(1);
+          expect(calls.filter(args => args.includes('rawvideo'))).toHaveLength(0);
+          expect(calls).toHaveLength(audio ? 3 : 2);
+          expect(prepared.recovery).toBeUndefined();
+          expect(prepared.durationMs).toBeCloseTo(3000, 2);
+          expect(prepared.fragments.every(fragment => fragment.durationMs > 0 && fragment.durationMs <= 1000)).toBe(true);
+          const output = Buffer.concat([prepared.initialization, ...prepared.fragments.map(fragment => fragment.data)]);
+          const decoded = execute(['-xerror', '-i', 'pipe:0', '-map', '0:v:0',
+            ...(audio ? ['-map', '0:a:0', '-c:a', 'pcm_f32le'] : []), '-c:v', 'rawvideo', '-threads:v', '1',
+            '-fps_mode:v', 'passthrough', '-enc_time_base:v', '1/1000000', '-f', 'framecrc', 'pipe:1'], output).toString();
+          const videoPts = decoded.split('\n').filter(line => /^0,/.test(line)).map(line => Number(line.split(',')[2]));
+          const expected = Array.from({ length: 3 * fps }, (_, frame) => frame).filter(frame => !combined || !drops.has(frame));
+          expect(videoPts).toHaveLength(expected.length);
+          expect(Math.max(...videoPts.map((pts, index) => Math.abs(pts - videoPts[0] - expected[index] * 1000000 / fps)))).toBeLessThanOrEqual(12);
+          const audioRows = decoded.split('\n').filter(line => /^1,/.test(line));
+          if (audio) {
+            expect(decoded).toContain('#tb 1: 1/16000');
+            expect(audioRows.length).toBeGreaterThan(40);
+            if (combined) expect(audioRows).toEqual(controlAudio);
+            else controlAudio = audioRows;
+          } else expect(audioRows).toHaveLength(0);
+        } finally { prepared.dispose(); }
+        expect(memory.bytes).toBe(0);
+      }
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+  }, 25000);
+
+media('retains audio-only recovery when source audio ends before the video', async () => {
+  const directory = await fs.mkdtemp(join(tmpdir(), 'blink-recording-short-audio-')), file = join(directory, 'source.mp4');
+  try {
+    execute(['-f', 'lavfi', '-i', 'testsrc2=size=16x16:rate=15:duration=3',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000:duration=1',
+      '-c:v', 'libx264', '-threads', '1', '-c:a', 'aac', file]);
+    await fs.chmod(file, 0o600);
+    const source = await fs.readFile(file), memory = new NativeRecordingMemoryBudget();
+    jest.mocked(spawnExternalFfmpeg).mockImplementation(jest.requireActual('../src/accessories/external-ffmpeg').spawnExternalFfmpeg);
+    const prepared = await prepareNativeRecording({ filePath: file, expectedBytes: source.length, expectedSha256: createHash('sha256').update(source).digest('hex') },
+      configuration(), true, new globalThis.AbortController().signal, { ffmpegPath: ffmpeg!, memory, admit: work => work() });
+    try {
+      expect(prepared.recovery).toMatchObject({ attempts: 2, initialWorkerCode: 'AUDIO_DISCONTINUITY' });
+      expect(prepared.durationMs).toBe(3000);
+      const output = Buffer.concat([prepared.initialization, ...prepared.fragments.map(fragment => fragment.data)]);
+      const pcm = execute(['-xerror', '-i', 'pipe:0', '-map', '0:a:0', '-f', 'f32le', 'pipe:1'], output);
+      expect(pcm.length / 4 / 16000).toBeGreaterThan(2.9);
+      expect(pcm.every(byte => byte === 0)).toBe(true);
+    } finally { prepared.dispose(); }
+    expect(memory.bytes).toBe(0);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+}, 20000);
+
 media.each(['terminal', 'crop', 'crop-one-tick', 'leading-crop', 'repeat', 'sample-count', 'timing-count', 'media-duration'] as const)(
   'binds source timing to ordinary MP4 sample tables under %s control', async control => {
     const directory = await fs.mkdtemp(join(tmpdir(), 'blink-recording-source-timing-')), file = join(directory, 'source.mp4');

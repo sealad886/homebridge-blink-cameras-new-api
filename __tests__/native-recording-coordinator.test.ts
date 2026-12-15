@@ -408,7 +408,7 @@ describe('native recording FIFO', () => {
     const acquire = jest.fn().mockResolvedValueOnce({ status: 'unresolved' }).mockResolvedValue({ status: 'retrieved' });
     const { coordinator } = setup({ acquire });
     await coordinator.observe(event('uncertain'));
-    await coordinator.observe(event('later'));
+    await coordinator.observe(event('later', { cameraId: 'corner' }));
     await jest.advanceTimersByTimeAsync(60_000);
     const operationId = coordinator.snapshot().operation!.operationId;
 
@@ -475,7 +475,7 @@ describe('native recording FIFO', () => {
     const active = deferred<NativeRecordingAcquisitionResult>();
     const first = setup({ acquire: jest.fn().mockReturnValue(active.promise) });
     await first.coordinator.observe(event('submitted'));
-    await first.coordinator.observe(event('later'));
+    await first.coordinator.observe(event('later', { cameraId: 'corner' }));
     await jest.advanceTimersByTimeAsync(60_000);
     const saved = first.coordinator.snapshot();
     await first.coordinator.stop();
@@ -526,7 +526,7 @@ describe('native recording FIFO', () => {
     const acquire = jest.fn().mockReturnValue(acquisition.promise);
     const { coordinator } = setup({ acquire });
     await coordinator.observe(event('first'));
-    await coordinator.observe(event('later'));
+    await coordinator.observe(event('later', { cameraId: 'corner' }));
     await jest.advanceTimersByTimeAsync(60_000);
     const signal = acquire.mock.calls[0][1] as AbortSignal;
 
@@ -553,8 +553,8 @@ describe('native recording FIFO', () => {
     expect(acquire).not.toHaveBeenCalled();
   });
 
-  it('only lets a proven saved clip satisfy related jobs on its own camera and module', async () => {
-    const acquire = jest.fn().mockResolvedValueOnce({ status: 'retrieved', satisfiedEventIds: ['related'] })
+  it('coalesces due jobs on the same camera and module before dispatch', async () => {
+    const acquire = jest.fn().mockResolvedValueOnce({ status: 'retrieved' })
       .mockResolvedValue({ status: 'unresolved' });
     const { coordinator, onJobFinished } = setup({ acquire });
     await coordinator.observe(event('head'));
@@ -565,9 +565,51 @@ describe('native recording FIFO', () => {
 
     expect(acquire).toHaveBeenCalledTimes(2);
     expect(onJobFinished.mock.calls.map(([result]) => [result.observation.eventId, result.observation.cameraId, result.outcome]))
-      .toEqual([['head', 'entry', 'retrieved'], ['related', 'entry', 'retrieved']]);
+      .toEqual([['related', 'entry', 'coalesced'], ['head', 'entry', 'retrieved']]);
     expect(coordinator.snapshot().queue.map(job => [job.observation.cameraId, job.observation.moduleId]))
       .toEqual([['corner', 'module-1'], ['entry', 'module-2']]);
+  });
+
+  it('restores a coalesced follow-up past the first alert expiry within the later alert window', async () => {
+    const start = Date.now();
+    const options = { initialDelayMs: 0, maxJobAgeMs: 60_000, retryIntervalMs: 5_000, maxRetries: 1 };
+    const first = setup({ ...options, earliestAcquisitionAt: () => start + 59_000 });
+    first.acquire.mockResolvedValueOnce({ status: 'missing' });
+    await first.coordinator.observe(event('first', { occurredAt: start }));
+    await jest.advanceTimersByTimeAsync(50_001);
+    const latest = start + 50_000.5;
+    await first.coordinator.observe(event('later', { occurredAt: latest }));
+    await jest.advanceTimersByTimeAsync(8_999);
+
+    expect(first.acquire).toHaveBeenCalledTimes(1);
+    expect(first.acquire.mock.calls[0][0].latestAlertAt).toBe(latest);
+    const saved = first.coordinator.snapshot();
+    expect(saved.queue).toEqual([expect.objectContaining({ deadline: latest + 60_000, eligibleAt: start + 64_000 })]);
+    await first.coordinator.stop();
+    const restored = setup({ ...options, restoredState: saved });
+    await jest.advanceTimersByTimeAsync(5_000);
+
+    expect(restored.acquire).toHaveBeenCalledTimes(1);
+    expect(restored.acquire.mock.calls[0][0]).toMatchObject({ attempt: 2, latestAlertAt: latest });
+    expect(restored.coordinator.snapshot().queue).toEqual([]);
+  });
+
+  it('keeps a deferred group deadline fixed when new motion becomes due', async () => {
+    const start = Date.now();
+    let readyAt = start;
+    const f = setup({ initialDelayMs: 0, maxJobAgeMs: 60_000, earliestAcquisitionAt: () => readyAt });
+    f.acquire.mockResolvedValueOnce({ status: 'deferred' });
+    await f.coordinator.observe(event('first'));
+    await f.coordinator.observe(event('second'));
+    await jest.advanceTimersByTimeAsync(0);
+
+    readyAt = start + 5_000;
+    await jest.advanceTimersByTimeAsync(1_000);
+    await f.coordinator.observe(event('new'));
+    await jest.advanceTimersByTimeAsync(4_010);
+
+    expect(f.acquire.mock.calls.map(([request]) => [request.observation.eventId, request.expiresAt]))
+      .toEqual([['first', start + 60_000], ['first', start + 60_000], ['new', start + 61_000]]);
   });
 
   it('rejects replay-origin or unknown-module observations', async () => {
@@ -653,7 +695,7 @@ describe('native recording FIFO', () => {
     const acquire = jest.fn().mockImplementationOnce(() => first.promise).mockResolvedValue({ status: 'retrieved' });
     const { coordinator, onJobFinished } = setup({ acquire });
     await coordinator.observe(event('entry-active'));
-    await coordinator.observe(event('entry-queued'));
+    await coordinator.observe(event('entry-queued', { occurredAt: Date.now() + 1 }));
     await coordinator.observe(event('corner', { cameraId: 'corner' }));
     await jest.advanceTimersByTimeAsync(60_000);
     const request = acquire.mock.calls[0][0] as NativeRecordingAcquisition;
@@ -762,7 +804,7 @@ describe('native recording FIFO', () => {
       .mockImplementationOnce(() => write.promise).mockResolvedValue(undefined);
     const { coordinator, acquire } = setup({ saveState });
     const first = coordinator.observe(event('first'));
-    const second = coordinator.observe(event('second'));
+    const second = coordinator.observe(event('second', { cameraId: 'corner' }));
     await jest.advanceTimersByTimeAsync(100_000);
 
     expect(saveState).toHaveBeenCalledTimes(1);

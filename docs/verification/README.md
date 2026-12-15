@@ -56,7 +56,7 @@ Storage USB clips into the existing camera's saved HomeKit Secure Video timeline
 The [recording delegate](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/1074a6587542fc6caf3ad8c3a3611004026aaabb/src/accessories/native-recording-delegate.ts#L190-L242)
 delivers prepared video packets; live view, a motion alert, or an exposed recording
 service alone does not establish that capability. This is the basis for review,
-conditional on final-release physical acceptance.
+conditional on final-release qualification under the [release guide](../RELEASE.md).
 
 | Verified alternative inspected | What its sources establish | Difference to explain |
 | --- | --- | --- |
@@ -263,15 +263,16 @@ new install behavior. Do not copy an old dispatch into the release process.
 - [ ] Current-source review and automated release gates pass; all five rebuilt
   native workers and installed-package qualifications bind to the final source
   and immutable npm integrity. Preserve receipts beyond transient CI artifacts.
-- [ ] Accepted RC demonstrates changed physical critical paths and two natural
-  token refreshes. Historical two-camera saved playback is bounded evidence;
-  it does not establish acceptance of every subsequent runtime change.
+- [ ] Accepted RC demonstrates the critical paths in the release guide and two
+  natural token refreshes. Use plugin fixtures for HomeKit Secure Video
+  acceptance. Keep the historical two-camera playback results with their
+  original backend and test scope.
 - [ ] Stable runtime matches the accepted RC except version/release notes.
   npm exact `2.0.0`, `latest`, source SHA, integrity, Git tag, published non-draft
   GitHub release and receipt agree.
 - [ ] Standard registry installation and child-bridge restart work. Confirm
-  authentication, discovery, snapshots, live video/audio, recording permissions
-  and fresh retained/playable Home recordings on the accepted configuration.
+  authentication, discovery, snapshots, and live video/audio on the accepted
+  configuration. Record HomeKit Secure Video fixture results for the same source.
 - [ ] Stable is observed for at least 24 hours including one natural token
   refresh, with outcomes and timestamps recorded. Reuse earlier evidence only
   for demonstrably unchanged paths, stating its limits.

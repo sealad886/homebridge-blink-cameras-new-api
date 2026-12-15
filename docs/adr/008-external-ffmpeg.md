@@ -125,6 +125,16 @@ packet, retained-memory, lifetime-output and process-time budgets distinct; each
 protects its named resource. Qualify the maximum admitted correction plan through
 the installed helper, in addition to rejecting malformed or excessive metadata.
 
+Check generated fragment sequence, video keyframes, sample timestamps and the
+corrected source end during parsing. For the normal FFmpeg mux layout, validate
+the generated sample byte ranges, selected dimensions, and continuous AAC timing
+including the edit offset and the possible final padding packet. Preserve the
+guarded decoder check for other layouts or ambiguous clocks. FFmpeg's input and
+encoder diagnostic gates are required for both paths. A proven audio fault can
+still authorize the one existing silence attempt. A gap or metadata correction
+adds no preparation process. Decoded comparisons in qualification cover actual
+picture counts, timestamps and audio content.
+
 Prepared recording bytes remain provisional until source/snapshot cleanup and
 the admission wrapper have completed. Recheck privacy ownership and the original
 deadline at the public handoff, with no intervening await before transfer. Refuse

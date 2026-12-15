@@ -4,7 +4,9 @@ export interface NativeRecordingConfigInput {
   initialDelaySeconds?: number;
   retryIntervalSeconds?: number;
   maxRetries?: number;
-  matchToleranceSeconds?: number;
+  clipLookbackSeconds?: number;
+  /** @deprecated Accepted for migration only. */
+  matchToleranceSeconds?: unknown;
   catalogRefreshSeconds?: number;
   maxQueuedJobs?: number;
   maxJobAgeSeconds?: number;
@@ -15,7 +17,7 @@ export interface NativeRecordingConfig {
   initialDelayMs: number;
   retryIntervalMs: number;
   maxRetries: number;
-  matchToleranceMs: number;
+  clipLookbackMs: number;
   catalogRefreshMs: number;
   maxQueuedJobs: number;
   maxJobAgeMs: number;
@@ -40,7 +42,7 @@ export const NATIVE_RECORDING_CONFIG_FIELDS = Object.freeze({
   initialDelaySeconds: { default: 60, minimum: 0, maximum: 3_600 },
   retryIntervalSeconds: { default: 5, minimum: 1, maximum: 300 },
   maxRetries: { default: 10, minimum: 0, maximum: 100 },
-  matchToleranceSeconds: { default: 15, minimum: 0, maximum: 300 },
+  clipLookbackSeconds: { default: undefined, minimum: 1, maximum: 86_400 },
   catalogRefreshSeconds: { default: 60, minimum: 0, maximum: 3_600 },
   maxQueuedJobs: { default: 128, minimum: 1, maximum: 1_024 },
   maxJobAgeSeconds: { default: 900, minimum: 1, maximum: 86_400 },
@@ -58,15 +60,18 @@ const integer = (value: unknown, fallback: number, minimum: number, maximum: num
 export function resolveNativeRecordingConfig(input: NativeRecordingConfigInput | undefined): NativeRecordingConfig {
   if (input !== undefined && (!input || typeof input !== 'object' || Array.isArray(input))) throw new Error('Invalid nativeRecording configuration');
   const config = input ?? {};
-  const number = (key: keyof NativeRecordingConfigInput): number => {
+  const number = (key: Exclude<keyof typeof NATIVE_RECORDING_CONFIG_FIELDS, 'clipLookbackSeconds'>): number => {
     const rule = NATIVE_RECORDING_CONFIG_FIELDS[key];
     return integer(config[key], rule.default, rule.minimum, rule.maximum, key);
   };
+  const maxJobAgeSeconds = number('maxJobAgeSeconds');
+  const lookback = NATIVE_RECORDING_CONFIG_FIELDS.clipLookbackSeconds;
   const result: NativeRecordingConfig = {
     initialDelayMs: number('initialDelaySeconds') * 1000, retryIntervalMs: number('retryIntervalSeconds') * 1000,
-    maxRetries: number('maxRetries'), matchToleranceMs: number('matchToleranceSeconds') * 1000,
+    maxRetries: number('maxRetries'),
+    clipLookbackMs: integer(config.clipLookbackSeconds, maxJobAgeSeconds, lookback.minimum, lookback.maximum, 'clipLookbackSeconds') * 1000,
     catalogRefreshMs: number('catalogRefreshSeconds') * 1000, maxQueuedJobs: number('maxQueuedJobs'),
-    maxJobAgeMs: number('maxJobAgeSeconds') * 1000, maxCachedBytes: number('maxCachedBytes'),
+    maxJobAgeMs: maxJobAgeSeconds * 1000, maxCachedBytes: number('maxCachedBytes'),
   };
   if (result.maxJobAgeMs <= result.initialDelayMs) throw new Error('nativeRecording.maxJobAgeSeconds must exceed the initial delay');
   return result;

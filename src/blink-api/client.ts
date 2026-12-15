@@ -5,9 +5,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import process from 'node:process';
 import { URL } from 'node:url';
+import { cloudRecordingPath, decodeCloudRecordingPage, isCloudRecordingDevice,
+  type CloudRecordingClip, type CloudRecordingDevice } from './cloud-recordings';
 import { removeOwnerOnlyFile } from './secure-json-file';
 import type { NativeStorageScope, NativeStorageState, NativeStorageTransport, NativeStorageRoute,
-  NativeStorageRequestOptions } from './native-storage';
+  NativeStorageRequestOptions, NativeStoredMedia } from './native-storage';
 /**
  * Blink API Client
  *
@@ -857,7 +859,7 @@ export class BlinkApi {
         }
         this.assertCommandAdmission({ kind: 'storage', scope, operationId: reservation.operationId });
         const checked = new URL(this.validateNativeMediaUrl(location, scope, fence.clip));
-        return this.downloadNativeMedia(checked.pathname.slice(1) + checked.search, directory, request,
+        return this.downloadRecordingMedia(checked.pathname.slice(1) + checked.search, directory, request,
           this.captureNativeAuthority(scope, request));
       },
     };
@@ -939,8 +941,8 @@ export class BlinkApi {
     return url.toString();
   }
 
-  private async downloadNativeMedia(resourcePath: string, directory: string,
-    options: NativeStorageRequestOptions, authority: () => void): Promise<{ reference: string; bytes: number; sha256: string }> {
+  private async downloadRecordingMedia(resourcePath: string, directory: string,
+    options: RequestOptions & { maxBytes?: number }, authority: () => void): Promise<NativeStoredMedia> {
     authority();
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     const directoryStat = await fs.lstat(directory);
@@ -953,7 +955,7 @@ export class BlinkApi {
     const temporary = path.join(realDirectory, `.native-${identity}.partial`);
     const target = path.join(realDirectory, `native-${identity}.mp4`);
     const bytes = await this.sharedRootHttp.getBinary(resourcePath, { ...options, retry: false,
-      maxResponseBytes: Math.min(options.maxBytes, 32 * 1024 * 1024), beforeDispatch: authority });
+      maxResponseBytes: Math.min(options.maxBytes ?? Infinity, 32 * 1024 * 1024), beforeDispatch: authority });
     const current = () => {
       try { authority(); } catch (error) { throw afterWorkFailure(error, false); }
     };
@@ -1656,12 +1658,12 @@ export class BlinkApi {
   }
 
   /**
-   * Get media clips (motion events)
-   * Source: API Dossier Section 3.9 - GET v4/accounts/{account_id}/media
-   * Evidence: smali_classes9/com/immediasemi/blink/common/device/camera/video/VideoApi.smali
+   * List cloud media. The APK61 MediaApi declares a filtered account POST.
    */
-  async getMedia(query: BlinkMediaQuery = {}): Promise<BlinkMediaResponse> {
-    const accountId = await this.ensureAccountId();
+  async getMedia(query: BlinkMediaQuery = {}, options: BlinkHttpRequestOptions = {}): Promise<BlinkMediaResponse> {
+    checkRequestBudget(options);
+    options.beforeDispatch?.();
+    const accountId = await withinRequestBudget(this.ensureAccountId(), options);
     const params = new URLSearchParams();
     if (query.startTime) params.set('start_time', query.startTime);
     if (query.endTime) params.set('end_time', query.endTime);
@@ -1673,14 +1675,79 @@ export class BlinkApi {
     const body = query.filters
       ? {
           filters: {
-            types: query.filters.types ?? [],
-            device_types: query.filters.deviceTypes ?? [],
-            devices: query.filters.devices ?? undefined,
+            ...(query.filters.types?.length ? { types: query.filters.types } : {}),
+            ...(query.filters.deviceTypes?.length ? { device_types: query.filters.deviceTypes } : {}),
+            ...(query.filters.devices ? { devices: query.filters.devices } : {}),
           },
         }
       : {};
 
-    return this.sharedHttp.post<BlinkMediaResponse>(path, body);
+    return this.sharedHttp.post<BlinkMediaResponse>(path, body, [], options);
+  }
+
+  async listCloudRecordings(devices: readonly CloudRecordingDevice[], from: number, through: number,
+    options: RequestOptions): Promise<{ clips: CloudRecordingClip[]; incomplete: boolean }> {
+    if (!devices.length) return { clips: [], incomplete: false };
+    if (devices.length > 1000 || devices.some(device => !isCloudRecordingDevice(device) || device.accountId !== devices[0].accountId)
+      || !Number.isSafeInteger(from) || from < 0 || !Number.isSafeInteger(through) || through < from || through - from > 86_400_000
+      || through > 8_640_000_000_000_000) throw new Error('Invalid Blink cloud catalog scope.');
+    const accountId = devices[0].accountId;
+    const authority = this.captureCloudAuthority(accountId, options);
+    const origin = new URL(getSharedRestRootUrl(this.config)).origin;
+    const filters = Object.create(null) as Record<string, number[]>;
+    for (const device of devices) {
+      const ids = filters[device.mediaDeviceType] ??= [];
+      if (!ids.includes(device.providerId)) ids.push(device.providerId);
+    }
+    const startTime = new Date(from).toISOString();
+    const endTime = new Date(through).toISOString();
+    const cursors = new Set<string>();
+    const clips = new Map<string, CloudRecordingClip | null>();
+    let paginationKey: string | undefined;
+    let incomplete = true;
+    // shortcut: eight catalog pages per scan, expand only if provider evidence shows regularly incomplete windows
+    for (let page = 0; page < 8; page++) {
+      const response = await this.getMedia({ startTime, endTime, paginationKey, filters: { devices: filters } },
+        { ...options, retry: false, beforeDispatch: authority });
+      authority();
+      const decoded = decodeCloudRecordingPage(response, devices, from, through, origin);
+      for (const clip of decoded.clips) {
+        const previous = clips.get(clip.mediaId);
+        if (previous === undefined) clips.set(clip.mediaId, clip);
+        else if (previous && (previous.cameraId !== clip.cameraId || previous.recordedAt !== clip.recordedAt)) clips.set(clip.mediaId, null);
+      }
+      if (decoded.cursor === null) { incomplete = false; break; }
+      if (decoded.cursor === undefined || cursors.has(decoded.cursor)) break;
+      cursors.add(decoded.cursor);
+      paginationKey = decoded.cursor;
+    }
+    return { clips: [...clips.values()].filter((clip): clip is CloudRecordingClip => clip !== null)
+      .sort((first, second) => first.recordedAt - second.recordedAt || first.mediaId.localeCompare(second.mediaId)), incomplete };
+  }
+
+  async downloadCloudRecording(device: CloudRecordingDevice, clip: CloudRecordingClip, directory: string,
+    options: RequestOptions): Promise<NativeStoredMedia> {
+    if (!isCloudRecordingDevice(device) || clip.cameraId !== device.cameraId
+      || !Number.isSafeInteger(clip.recordedAt) || clip.recordedAt < 0) throw new Error('Invalid Blink cloud clip scope.');
+    const authority = this.captureCloudAuthority(device.accountId, options);
+    const origin = new URL(getSharedRestRootUrl(this.config)).origin;
+    const resourcePath = cloudRecordingPath(clip.location, origin, device.accountId, clip.mediaId);
+    if (!resourcePath) throw new Error('Invalid Blink cloud clip location.');
+    return this.downloadRecordingMedia(resourcePath, directory, options, authority);
+  }
+
+  private captureCloudAuthority(accountId: number, options: RequestOptions): () => void {
+    const expected = this.getCachedIdentity();
+    const current = () => {
+      checkRequestBudget(options);
+      const identity = this.getCachedIdentity();
+      if (!expected.clientId || expected.accountId !== accountId || identity.accountId !== accountId
+        || identity.clientId !== expected.clientId || identity.tier !== expected.tier || identity.sharedTier !== expected.sharedTier) {
+        throw new BlinkOperationNotStartedError('ownership-unavailable');
+      }
+    };
+    current();
+    return current;
   }
 
   /**

@@ -1,4 +1,5 @@
 import { getSecurityBoundaryCounters } from './blink-api/network-diagnostics';
+import { isCloudRecordingDevice } from './blink-api/cloud-recordings';
 import { validateHomescreen } from './blink-api/domain-validation';
 /**
  * Blink Cameras Platform for Homebridge
@@ -150,6 +151,7 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
   private readonly motionTimeout: number;
   private nativeRuntime?: NativeRecordingRuntime;
   private nativeRuntimeKey?: string;
+  private discoveredAccountId?: number;
   private conversionQueue: Promise<void> = Promise.resolve();
   private readonly recordingMemory = new NativeRecordingMemoryBudget();
   private operational = false;
@@ -272,6 +274,9 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
 
   private validateConfig(): void {
     resolveNativeRecordingConfig(this.config.nativeRecording);
+    if (this.config.nativeRecording && Object.hasOwn(this.config.nativeRecording, 'matchToleranceSeconds')) {
+      this.log.warn('nativeRecording.matchToleranceSeconds is retired and ignored. Use Clip lookback (seconds) to select recent saved videos.');
+    }
     validateModuleFeedLimits(this.config.syncModuleFeedLimits);
     const nativeRetired = ['enableMotionPolling', 'hksvCameras', 'hksvSource', 'syncModuleRecording'];
     if (nativeRetired.some(key => Object.hasOwn(this.config, key))) {
@@ -548,34 +553,57 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     const identity = this.apiClient.getCachedIdentity();
     if (!identity?.accountId || !identity.clientId) { this.log.warn('Push motion waits for a cached authenticated account and client.'); return; }
     const scope = { accountId: identity.accountId, clientId: identity.clientId, tier: identity.tier };
+    if (homescreen.account?.account_id !== undefined && homescreen.account.account_id !== scope.accountId) {
+      throw new Error('Blink inventory account changed during discovery');
+    }
+    this.discoveredAccountId = scope.accountId;
     const networks = new Set(homescreen.networks.filter(network => !this.isNetworkExcluded(network) && !this.isDeviceExcluded(network)).map(network => network.id));
     const devices: NativeRuntimeDevice[] = [];
     const matchingDevices: NativeMotionDevice[] = [];
+    const cached = new Map(this.accessories.map(accessory => [accessory.UUID, accessory.context]));
+    const duplicates = new Set<string>();
+    const ids = new Set<string>();
+    for (const { device, kind } of candidates) {
+      const id = cameraKey(kind, device.id);
+      if (ids.has(id)) duplicates.add(id);
+      ids.add(id);
+    }
     for (const { device, kind, map } of candidates) {
       const modules = (homescreen.sync_modules ?? []).filter(module => module.network_id === device.network_id);
       const binding = { accountId: scope.accountId, networkId: device.network_id, providerId: device.id,
         // APK61 DeviceTarget wire values exactly match these canonical kinds.
-        target: kind, cameraId: `${kind}:${device.id}`, nativeName: device.name };
-      const nativeStorage = modules.length === 1
+        target: kind, mediaDeviceType: typeof device.type === 'string' ? device.type : undefined,
+        cameraId: cameraKey(kind, device.id), nativeName: device.name };
+      const nativeStorage = modules.length === 1 && modules[0].local_storage_compatible !== false
         ? { moduleId: `${device.network_id}:${modules[0].id}`, syncModuleId: modules[0].id } : undefined;
       // Exclusions limit consumers, never the identities that can make a clip ambiguous.
       if (nativeStorage) matchingDevices.push({ ...binding, ...nativeStorage });
       if (!networks.has(device.network_id) || this.isDeviceExcluded(device, kind)) continue;
+      const accessoryKind = map === this.cameraAccessories ? 'camera' : kind;
+      const prior = cached.get(this.api.hap.uuid.generate(`blink-${accessoryKind}-${device.id}`));
+      if (duplicates.has(binding.cameraId) || (prior?.blinkAccountId !== undefined && prior.blinkAccountId !== scope.accountId)
+        || (prior?.blinkCameraSerial && device.serial && prior.blinkCameraSerial !== device.serial)
+        || (prior?.device?.serial && device.serial && prior.device.serial !== device.serial)) {
+        this.log.warn('Ambiguous or changed camera identity. Push events and recording are disabled for that accessory.');
+        continue;
+      }
       const policy = nativeRecordingDevicePolicy(this.config, { ...device, kind });
       const settings = { ...policy, homeKitSecureVideo: policy.homeKitSecureVideo && this.mediaAvailable };
       devices.push({ binding, settings, ...(nativeStorage ? { nativeStorage } : {}),
-        clipLengthSeconds: () => map.get(device.id)?.getNativeClipLengthSeconds(),
+        ...(kind === 'doorbell' ? { ring: () => this.doorbellAccessories.get(device.id)?.triggerRing() } : {}),
         motion: () => map.get(device.id)?.triggerMotion(), recording: () => map.get(device.id)?.getNativeRecordingDelegate() });
-      if (settings.homeKitSecureVideo && modules.length !== 1) this.log.warn(`[${device.name}] Automatic native recording requires one unambiguous Sync Module.`);
+      if (settings.homeKitSecureVideo && !nativeStorage && !isCloudRecordingDevice(binding)) {
+        this.log.warn(`[${device.name}] Saved video needs a unique Sync Module or a discovered cloud camera type.`);
+      }
     }
     // A renamed or newly discovered excluded camera can make a formerly unique
     // clip ambiguous. Motion-only consumers also need current bindings even when
     // no storage module exists. Replace through the drained ownership handoff on
     // identity changes; ordering and volatile status do not replace the runtime.
-    const key = JSON.stringify([scope, matchingDevices.map(device => JSON.stringify([
+    const key = JSON.stringify([scope, identity.sharedTier, matchingDevices.map(device => JSON.stringify([
       device.cameraId, device.nativeName, device.networkId, device.syncModuleId,
     ])).sort(), devices.map(({ binding, settings }) => JSON.stringify([
-      binding.cameraId, binding.nativeName, binding.networkId, settings.exposeMotionDetected, settings.homeKitSecureVideo,
+      binding.cameraId, binding.nativeName, binding.networkId, binding.mediaDeviceType, settings.exposeMotionDetected, settings.homeKitSecureVideo,
     ])).sort()]);
     if (this.nativeRuntimeKey === key) return;
     if (this.nativeRuntime) {
@@ -614,6 +642,7 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
           .filter(([bit]) => flags! & bit).map(([, name]) => name).join(',') : '';
         const details = [camera && `camera=${JSON.stringify(camera)}`, flow,
           Number.isSafeInteger(context?.attempt) && `attempt=${context!.attempt}`,
+          typeof context?.finalSent === 'boolean' && `final-fragment=${context.finalSent}`,
           ...eligibilityDetails,
           isNativeRecordingPreparationPhase(phase) && `phase=${phase}`,
           isRecordingFailureCode(workerCode) && `worker=${workerCode}`,
@@ -625,7 +654,7 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
         const setupHelp = phase === 'configuration' && workerCode === 'EXTERNAL_FFMPEG'
           ? ' Install FFmpeg 6.1+ with the required codecs and check ffmpegPath.' : '';
         const message = `[NativeRecording] ${event}${details ? ` ${details}` : ''}${setupHelp}`;
-        if ((validRecovery && !!(flags! & 2)) || event.includes('faulted') || event.endsWith('recovery-required') || /^(?:public-motion-failed|delivery-uncertain-motion-publication-failed|delivery-not-offered-preparation-failed|cache-capacity-exceeded|job-(?:exhausted|abandoned))$/.test(event)) this.log.warn(message);
+        if ((validRecovery && !!(flags! & 2)) || event.includes('faulted') || event.endsWith('recovery-required') || /^(?:public-(?:motion|ring)-failed|delivery-uncertain-motion-publication-failed|delivery-not-offered-preparation-failed|cache-capacity-exceeded|job-(?:exhausted|abandoned))$/.test(event)) this.log.warn(message);
         else if (/^(?:push-(?:ready|client-bound|received|message-accepted|message-ignored|retrying)|motion-|acquisition-|job-|catalog-|clip-|download|preparation-|prepared$|offered$|delivery-|home-)/.test(event)) this.log.info(message);
         else this.log.debug(message);
       } });
@@ -1164,6 +1193,10 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
     const displayName = this.hapName(this.getDeviceDisplayName(device, kind), `Blink ${deviceLabel}`);
 
     if (existing) {
+      if (kind) {
+        existing.context.blinkAccountId ??= this.discoveredAccountId;
+        existing.context.blinkCameraSerial ??= existing.context.device?.serial ?? device.serial;
+      }
       existing.displayName = displayName;
       existing.getService(this.Service.AccessoryInformation)
         ?.setCharacteristic(this.Characteristic.Name, displayName);
@@ -1173,6 +1206,10 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
       this.log.info(`Restored Blink ${deviceLabel} from cache:`, displayName);
     } else {
       const accessory = new this.api.platformAccessory(displayName, uuid);
+      if (kind) {
+        accessory.context.blinkAccountId = this.discoveredAccountId;
+        accessory.context.blinkCameraSerial = device.serial;
+      }
       accessory.context.device = device;
       const handler = new HandlerClass(this, accessory, device);
       accessoryMap.set(device.id, handler);

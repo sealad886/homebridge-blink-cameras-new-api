@@ -8,7 +8,8 @@ import type { CameraRecordingConfiguration } from 'homebridge';
 import { loadPackagedProtectionWorker } from './protection-worker-artifact';
 import { probeExternalFfmpeg, resolveExternalFfmpegPath, ExternalFfmpegSetupError } from './external-ffmpeg';
 import { convertExternalRecording, inspectExternalRecording, validateExternalRecording, ExternalRecordingError,
-  isRecordingFailureCode, isRecordingOutputFailure, type RecordingFailureCode, type RecordingOutputFailure } from './external-recording';
+  isRecordingFailureCode, isRecordingOutputFailure, type ExternalRecordingPlan, type RecordingAudioOutput,
+  type RecordingFailureCode, type RecordingOutputFailure } from './external-recording';
 export { isRecordingFailureCode, isRecordingOutputFailure } from './external-recording';
 
 const PREPARATION_PHASES = ['admission', 'configuration', 'input', 'output', 'closure', 'validation'] as const;
@@ -71,6 +72,7 @@ export interface PreparedNativeRecording {
   readonly bytes: number;
   readonly durationMs: number;
   readonly sourceSha256: string;
+  /** Read the diagnostic digest while the prepared bytes are owned. */
   readonly preparedSha256: string;
   readonly disposed: boolean;
   readonly recovery?: Readonly<NativeRecordingRecovery>;
@@ -156,26 +158,117 @@ function uint(data: Buffer, box: Box, offset: number): number {
 }
 function payloadFlags(data: Buffer, box: Box): number { return uint(data, box, 0) & 0xffffff; }
 
+/** Verify the common FFmpeg mux layout from its sample tables. Other layouts
+ * keep the guarded decoder check, including clocks that need edit interpretation. */
+function verifiedMuxClocks(data: Buffer, moov: Box, top: readonly Box[], video: Box, audio: Box | undefined,
+  videoId: number, selected: CameraRecordingConfiguration, plan: ExternalRecordingPlan, mode: RecordingAudioOutput): boolean {
+  try {
+    const sampleEntry = (mdia: Box) => {
+      const stsd = child(data, child(data, child(data, mdia, 'minf'), 'stbl'), 'stsd');
+      const entries = boxes(data, stsd.payload + 8, stsd.end);
+      return uint(data, stsd, 4) === 1 && entries.length === 1 ? entries[0] : undefined;
+    };
+    const [width, height] = selected.videoCodec.resolution, visual = sampleEntry(child(data, video, 'mdia'));
+    if (visual?.type !== 'avc1' || uint(data, visual, 24) !== width * 65536 + height) return false;
+    const rate = selected.audioCodec.samplerate === 1 ? 16000 : 24000;
+    let audioId: number | undefined;
+    if (audio) {
+      const tkhd = child(data, audio, 'tkhd');
+      audioId = uint(data, tkhd, data[tkhd.payload] === 1 ? 20 : 12);
+      const mdia = child(data, audio, 'mdia'), mdhd = child(data, mdia, 'mdhd');
+      const entry = sampleEntry(mdia);
+      if (!audioId || audioId === videoId || uint(data, mdhd, data[mdhd.payload] === 1 ? 20 : 12) !== rate ||
+          entry?.type !== 'mp4a' || uint(data, entry, 16) >>> 16 !== 1 || uint(data, entry, 24) !== rate * 65536) return false;
+    }
+    let audioEnd: number | undefined, audioStart = 0, audioPadding = 0;
+    for (let index = 2; index < top.length; index += 2) {
+      const moof = top[index], mdat = top[index + 1];
+      let byte = mdat.payload, seen = 0;
+      // FFmpeg writes each track's samples contiguously in the same order as
+      // the track fragments. A doubtful offset or duration needs the decoder.
+      for (const traf of boxes(data, moof.payload, moof.end).filter(box => box.type === 'traf')) {
+        const tfhd = child(data, traf, 'tfhd'), id = uint(data, tfhd, 4);
+        const track = id === videoId ? 1 : id === audioId ? 2 : 0;
+        if (!track || seen & track || payloadFlags(data, tfhd) !== 0x020038) return false;
+        seen |= track;
+        const trun = child(data, traf, 'trun'), flags = payloadFlags(data, trun), count = uint(data, trun, 4);
+        if (!(flags & 1) || flags & ~0xf05 || !count || count > 9000 ||
+            moof.start + (uint(data, trun, 8) | 0) !== byte) return false;
+        let offset = flags & 4 ? 16 : 12;
+        const isAudio = id === audioId, duration = uint(data, tfhd, 8), size = uint(data, tfhd, 12);
+        if (isAudio) {
+          const tfdt = child(data, traf, 'tfdt'), version = data[tfdt.payload];
+          if (version !== 1 || tfdt.end - tfdt.payload !== 12 || flags & 0xc00) return false;
+          const start = Number(data.readBigUInt64BE(tfdt.payload + 4));
+          if (!Number.isSafeInteger(start) || (audioEnd !== undefined && start !== audioEnd)) return false;
+          audioStart = audioEnd === undefined ? start : audioStart;
+          audioEnd = start;
+        }
+        for (let sample = 0; sample < count; sample++) {
+          let ticks = duration, length = size;
+          if (flags & 0x100) { ticks = uint(data, trun, offset); offset += 4; }
+          if (flags & 0x200) { length = uint(data, trun, offset); offset += 4; }
+          if (flags & 0x400) offset += 4;
+          if (flags & 0x800) offset += 4;
+          if (!length || (byte += length) > mdat.end) return false;
+          if (isAudio) {
+            if (audioPadding || !ticks || ticks > 1024) return false;
+            // FFmpeg 6.1 can shorten the final packet duration in the mux
+            // while the AAC decoder still emits all 1024 samples.
+            audioPadding = 1024 - ticks;
+            audioEnd! += ticks;
+          }
+        }
+        if (trun.payload + offset !== trun.end) return false;
+      }
+      if (byte !== mdat.end) return false;
+    }
+    if (!audio) return true;
+    if (audioEnd === undefined) return false;
+    const mvhd = child(data, moov, 'mvhd'), movieRate = uint(data, mvhd, data[mvhd.payload] === 1 ? 20 : 12);
+    const origins = [video, audio].map((track, index) => {
+      const elst = child(data, child(data, track, 'edts'), 'elst'), count = uint(data, elst, 4);
+      if (data[elst.payload] !== 0 || (count !== 1 && count !== 2) || !movieRate ||
+          (count === 2 && (uint(data, elst, 12) !== 0xffffffff || uint(data, elst, 16) !== 0x10000))) return NaN;
+      const at = count === 2 ? 20 : 8, skip = uint(data, elst, at + 4);
+      if (uint(data, elst, at) || uint(data, elst, at + 8) !== 0x10000 || skip !== 0 && (!index || skip !== 1024)) return NaN;
+      return (count === 2 ? uint(data, elst, 8) * 1000000 / movieRate : 0) - skip * 1000000 / (index ? rate : 1000000);
+    });
+    const [videoOffset, audioOffset] = origins;
+    const expectedOrigin = mode === 'generated-silence' ? 0 : plan.sourceAudio.kind === 'observed' ? plan.sourceAudio.originUs : NaN;
+    // One AAC priming packet can be suppressed at the origin. Admit only
+    // offsets within tolerance both before and after that packet is removed.
+    const delta = audioStart * 1000000 / rate + audioOffset - videoOffset - expectedOrigin + plan.originUs;
+    const packetUs = 1024 * 1000000 / rate, tolerance = packetUs * 2 + 2000;
+    const endDelta = audioEnd * 1000000 / rate + audioOffset - videoOffset - plan.durationUs;
+    return Math.max(Math.abs(delta), Math.abs(delta + packetUs), Math.abs(endDelta), Math.abs(endDelta + audioPadding * 1000000 / rate)) <= tolerance;
+  } catch {
+    return false;
+  }
+}
+
 /** Validate the generated file independently of successful codec completion. */
-function parsePrepared(data: Buffer, selected: CameraRecordingConfiguration, audioActive: boolean): {
-  initialization: Buffer; fragments: NativeRecordingFragment[]; durationMs: number;
+function parsePrepared(data: Buffer, selected: CameraRecordingConfiguration, plan: ExternalRecordingPlan, audioOutput: RecordingAudioOutput): {
+  media: Pick<PreparedNativeRecording, 'initialization' | 'durationMs'> & { fragments: NativeRecordingFragment[] }; verified: boolean;
 } {
   const top = boxes(data);
   if (top[0]?.type !== 'ftyp' || top[1]?.type !== 'moov' || top.length < 4 || (top.length - 2) % 2) throw new Error('Invalid fragmented recording');
   const moov = top[1];
   if (moov.end > NATIVE_RECORDING_MEDIA_LIMITS.initializationBytes) throw new Error('Recording initialization exhausted');
+  let videoTrack: Box | undefined, audioTrack: Box | undefined;
   let trackId = 0, timescale = 0, audioTracks = 0, videoTracks = 0;
   for (const trak of boxes(data, moov.payload, moov.end).filter(box => box.type === 'trak')) {
     const mdia = child(data, trak, 'mdia'), handler = child(data, mdia, 'hdlr');
     const kind = data.toString('ascii', handler.payload + 8, handler.payload + 12);
-    if (kind === 'soun') audioTracks++;
+    if (kind === 'soun') { audioTrack = trak; audioTracks++; }
     if (kind !== 'vide') continue;
-    videoTracks++;
+    videoTrack = trak; videoTracks++;
     const tkhd = child(data, trak, 'tkhd'), mdhd = child(data, mdia, 'mdhd');
     trackId = uint(data, tkhd, data[tkhd.payload] === 1 ? 20 : 12);
     timescale = uint(data, mdhd, data[mdhd.payload] === 1 ? 20 : 12);
   }
-  if (videoTracks !== 1 || !trackId || !timescale || audioTracks !== (audioActive ? 1 : 0)) throw new Error('Recording tracks do not match policy');
+  if (videoTracks !== 1 || !trackId || !timescale || audioTracks !== (audioOutput !== 'disabled' ? 1 : 0)) throw new Error('Recording tracks do not match policy');
+  let frame = 0, clocksMatch = true;
   const trex = boxes(data, child(data, moov, 'mvex').payload, child(data, moov, 'mvex').end)
     .find(box => box.type === 'trex' && uint(data, box, 4) === trackId);
   if (!trex) throw new Error('Recording timing unavailable');
@@ -216,7 +309,9 @@ function parsePrepared(data: Buffer, selected: CameraRecordingConfiguration, aud
         if (runFlags & 0x200) position += 4;
         if (runFlags & 0x400) { currentFlags = uint(data, trun, position); position += 4; }
         else if (sample === 0 && runFirstFlags !== undefined) currentFlags = runFirstFlags;
-        if (runFlags & 0x800) position += 4;
+        if (runFlags & 0x800) { clocksMatch &&= uint(data, trun, position) === 0; position += 4; }
+        const expected = plan.selected[frame++];
+        clocksMatch &&= !!expected && Math.abs(Number(start - (firstStart ?? start) + duration) * 1000000 / timescale - expected.pts) <= 12;
         if (!length || trun.payload + position > trun.end) throw new Error('Recording sample timing unavailable');
         if (firstFlags === undefined) firstFlags = currentFlags;
         duration += BigInt(length); samples++;
@@ -233,7 +328,10 @@ function parsePrepared(data: Buffer, selected: CameraRecordingConfiguration, aud
     fragments.push(Object.freeze({ data: data.subarray(moof.start, mdat.end), startMs, durationMs }));
   }
   if (!fragments.length) throw new Error('Recording has no video');
-  return { initialization: data.subarray(0, moov.end), fragments, durationMs: fragments.at(-1)!.startMs + fragments.at(-1)!.durationMs };
+  const durationMs = fragments.at(-1)!.startMs + fragments.at(-1)!.durationMs;
+  const verified = clocksMatch && frame === plan.selected.length && Math.abs(durationMs * 1000 - plan.durationUs) <= 12 &&
+    verifiedMuxClocks(data, moov, top, videoTrack!, audioTrack, trackId, selected, plan, audioOutput);
+  return { media: { initialization: data.subarray(0, moov.end), fragments, durationMs }, verified };
 }
 
 export async function prepareNativeRecording(source: NativeRecordingSource, configuration: CameraRecordingConfiguration,
@@ -380,18 +478,24 @@ export async function prepareNativeRecording(source: NativeRecordingSource, conf
           let parsed: ReturnType<typeof parsePrepared>;
           phase = 'validation';
           try {
-            parsed = parsePrepared(output, selected, audioActive);
-            await validateExternalRecording(context, output, selected, plan, audioOutput);
+            parsed = parsePrepared(output, selected, plan, audioOutput);
+            if (!parsed.verified) await validateExternalRecording(context, output, selected, plan, audioOutput);
           } catch (error) { if (owner.aborted) throw new Error('Recording conversion cancelled');
             throw new NativeRecordingPreparationError({ phase: 'validation',
             ...(error instanceof ExternalRecordingError ? { workerCode: error.code } : {}), ...(attempt === 1 ? { salvageAttempted: true as const } : {}) }); }
-          const bytes = output.length, preparedSha256 = createHash('sha256').update(output).digest('hex');
+          const bytes = output.length;
+          const { media } = parsed;
+          let preparedSha256: string | undefined;
           const owned = output;
           let disposed = false;
-          const prepared: PreparedNativeRecording = Object.freeze({ ...parsed, fragments: Object.freeze(parsed.fragments), configuration: selected,
+          const prepared: PreparedNativeRecording = Object.freeze({ ...media, fragments: Object.freeze(media.fragments), configuration: selected,
             ...(attempt === 1 ? { recovery: Object.freeze({ flags: 2, attempts: 2 as const,
               ...(initialWorkerCode ? { initialWorkerCode } : {}) }) } : {}),
-            audioActive, bytes, sourceSha256: source.expectedSha256, preparedSha256,
+            audioActive, bytes, sourceSha256: source.expectedSha256,
+            get preparedSha256() {
+              if (disposed && !preparedSha256) throw new Error('Recording has been disposed');
+              return preparedSha256 ??= createHash('sha256').update(owned).digest('hex');
+            },
             get disposed() { return disposed; },
             dispose() { if (disposed) return; disposed = true; owned.fill(0); memory.release(bytes); },
           });

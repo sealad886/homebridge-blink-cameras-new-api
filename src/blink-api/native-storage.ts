@@ -28,6 +28,7 @@ export interface NativeStorageClip {
 export interface NativeStorageCatalog {
   manifestId: number | null;
   clips: NativeStorageClip[];
+  incomplete?: boolean;
   pageSize: number | null;
   paginationKey: string | number | null;
 }
@@ -376,18 +377,36 @@ export class NativeStorageOwner {
     return this.finish({ status: 'ready', value: clone(value) }, generation);
   }
 
-  private catalog(value: unknown, networkId: number): NativeStorageCatalog {
+  private catalog(value: unknown, networkId: number, restored = false): NativeStorageCatalog {
     const raw = object(value);
     if (!Array.isArray(raw.media) || raw.media.length > MAX_CATALOG_ITEMS) throw new Error('Invalid native catalog');
     const manifestId = raw.manifest_id === null || raw.manifest_id === undefined ? null : positive(raw.manifest_id);
     if (raw.media.length > 0 && manifestId === null) throw new Error('Native catalog has no manifest identity');
-    const clips = raw.media.map(value => {
-      const row = object(value);
-      const normalized: NativeStorageClip = { clipId: positive(row.id), networkId: positive(row.network_id),
-        deviceName: text(row.device_name, 512), capturedAt: text(row.created_at, 128), mediaUrl: text(row.media, 8192) };
-      this.validateClip(normalized, networkId);
-      return normalized;
-    });
+    const rows: NativeStorageClip[] = [];
+    const blocked = new Set<number>();
+    let malformed = false;
+    for (const value of raw.media) {
+      let clipId: number | undefined;
+      try {
+        const row = object(value);
+        clipId = positive(row.id);
+        if ((row.type != null && row.type !== 'video') || (row.deleted != null && row.deleted !== false)
+          || (row.partial != null && row.partial !== false) || (row.no_media_reason != null && row.no_media_reason !== 'none')) {
+          blocked.add(clipId);
+          continue;
+        }
+        const clip = { clipId, networkId: positive(row.network_id), deviceName: text(row.device_name, 512),
+          capturedAt: text(row.created_at, 128), mediaUrl: text(row.media, 8192) };
+        this.validateClip(clip, networkId);
+        rows.push(clip);
+      } catch (error) {
+        if (restored) throw error;
+        malformed = true;
+        if (clipId !== undefined) blocked.add(clipId);
+      }
+    }
+    const clips = blocked.size ? rows.filter(clip => !blocked.has(clip.clipId)) : rows;
+    if (malformed && !clips.length) throw new Error('Invalid native catalog media');
     const pageSize = raw.page_size === undefined || raw.page_size === null ? null :
       integer(raw.page_size as number, 0, MAX_CATALOG_ITEMS);
     const paginationKey = raw.pagination_key === undefined || raw.pagination_key === null ? null : raw.pagination_key;
@@ -396,7 +415,8 @@ export class NativeStorageOwner {
     }
     if (typeof paginationKey === 'string' && paginationKey.length > 256) throw new Error('Invalid native pagination key');
     if (typeof paginationKey === 'number') integer(paginationKey, 0, Number.MAX_SAFE_INTEGER);
-    return { manifestId, clips, pageSize, paginationKey };
+    const incomplete = malformed || raw.media.length === MAX_CATALOG_ITEMS || (paginationKey !== null && paginationKey !== '');
+    return { manifestId, clips, pageSize, paginationKey, ...(incomplete && { incomplete }) };
   }
 
   private validateClip(clip: NativeStorageClip, networkId: number): void {
@@ -479,10 +499,10 @@ export class NativeStorageOwner {
         if (!this.validStoredMedia(op.result.value as NativeStoredMedia)) throw new Error('Invalid native media receipt');
       } else {
         const value = op.result.value as NativeStorageCatalog;
-        if (!value || !Array.isArray(value.clips)) throw new Error('Invalid native catalog receipt');
+        if (!value || !Array.isArray(value.clips) || (value.incomplete !== undefined && typeof value.incomplete !== 'boolean')) throw new Error('Invalid native catalog receipt');
         this.catalog({ manifest_id: value.manifestId, page_size: value.pageSize, pagination_key: value.paginationKey,
           media: value.clips.map(clip => ({ id: clip.clipId, network_id: clip.networkId, device_name: clip.deviceName,
-            created_at: clip.capturedAt, media: clip.mediaUrl })) }, op.networkId);
+            created_at: clip.capturedAt, media: clip.mediaUrl })) }, op.networkId, true);
       }
     }
     this.boundedJson(this.state, this.maxJsonBytes + 32768);

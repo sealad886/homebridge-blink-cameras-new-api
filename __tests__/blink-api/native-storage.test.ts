@@ -676,6 +676,20 @@ it('distinguishes a valid empty catalog from malformed or wrong-network media', 
   expect(await invalid.owner.readCatalog(context)).toEqual({ status: 'failed', reason: 'invalid-result' });
 });
 
+it('keeps valid siblings while excluding malformed rows, non-videos and conflicting IDs', async () => {
+  const f = fixture();
+  const raw = wireCatalog(), row = raw.media[0];
+  const media = [row, { ...row, id: 405 }, { ...row, id: 405, network_id: 9 }, null,
+    { ...row, id: 406, deleted: true }, { ...row, id: 407, type: 'image' },
+    { ...row, id: 408, partial: true }, { ...row, id: 409, no_media_reason: 'expired' }];
+  f.transport.getJson.mockImplementation(async route => route.base === 'root' ?
+    { complete: true, status: 0, commands: [{ id: 202 }] } : { ...raw, media });
+  const expected = { status: 'ready', value: { incomplete: true, clips: [{ clipId: 404 }] } };
+  expect(await f.owner.readCatalog(context)).toMatchObject(expected);
+  expect(await f.restart().readCatalog(context)).toMatchObject(expected);
+  expect(f.transport.postEmpty).toHaveBeenCalledTimes(1);
+});
+
 it('enforces decoded JSON bounds and requests transport-enforced bounded bodies without retries', async () => {
   const f = fixture({ maxJsonBytes: 256 });
   f.transport.getJson.mockImplementation(async route => route.base === 'root' ?

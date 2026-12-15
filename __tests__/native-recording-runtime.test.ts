@@ -70,7 +70,7 @@ describe('native recording runtime composition', () => {
 
   async function setup(overrides: { config?: NativeRecordingConfigInput; exposure?: boolean; hsv?: boolean;
     prepare?: typeof prepareNativeRecording; storagePath?: string; nativeStorage?: boolean; secondCamera?: boolean;
-    nativeName?: string; cornerNativeName?: string; clipLengthSeconds?: number;
+    nativeName?: string; cornerNativeName?: string; mediaDeviceType?: string;
     start?: boolean; report?: NativeRecordingRuntimeOptions['report'];
     matchingDevices?: readonly NativeMotionDevice[]; eventSourceFactory?: NativeRecordingRuntimeOptions['eventSourceFactory'] } = {}) {
     let runtime: NativeRecordingRuntime | undefined, source!: FcmEventSourceOptions;
@@ -132,14 +132,21 @@ describe('native recording runtime composition', () => {
       retryRemoteOperationPersistence: jest.fn().mockResolvedValue(undefined),
       reconcileKnownStateCommand: jest.fn().mockResolvedValue({ confirmed: true }),
       reconcileKnownLiveViews: jest.fn().mockResolvedValue([]),
+      listCloudRecordings: jest.fn<ReturnType<BlinkApi['listCloudRecordings']>, Parameters<BlinkApi['listCloudRecordings']>>()
+        .mockResolvedValue({ clips: [], incomplete: false }),
+      downloadCloudRecording: jest.fn<ReturnType<BlinkApi['downloadCloudRecording']>, Parameters<BlinkApi['downloadCloudRecording']>>()
+        .mockImplementation(async (_device, clip, directory) => {
+          const bytes = Buffer.from('cloud ' + clip.mediaId), reference = path.join(directory, 'native-' + randomUUID() + '.mp4');
+          await fs.writeFile(reference, bytes, { mode: 0o600, flag: 'wx' });
+          return { reference, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+        }),
       setDeviceEarlyNotification: jest.fn(),
     };
-    const devices: NativeRecordingRuntimeOptions['devices'] = [{ binding: { accountId: 10, networkId: 20, providerId: 40, target: 'camera', cameraId: 'camera:40', nativeName: overrides.nativeName ?? 'Entry native name' },
+    const devices: NativeRecordingRuntimeOptions['devices'] = [{ binding: { accountId: 10, networkId: 20, providerId: 40, target: 'camera', cameraId: 'camera:40', mediaDeviceType: overrides.mediaDeviceType, nativeName: overrides.nativeName ?? 'Entry native name' },
         ...(overrides.nativeStorage === false ? {} : { nativeStorage: { moduleId: '20:30', syncModuleId: 30 } }),
-        clipLengthSeconds: () => overrides.clipLengthSeconds,
         settings: { exposeMotionDetected: overrides.exposure ?? true, homeKitSecureVideo: overrides.hsv ?? true },
         motion: publicMotion, recording: () => delegate }, ...(cornerDelegate ? [{
-        binding: { accountId: 10, networkId: 20, providerId: 41, target: 'camera', cameraId: 'camera:41', nativeName: overrides.cornerNativeName ?? 'Corner native name' },
+        binding: { accountId: 10, networkId: 20, providerId: 41, target: 'camera', cameraId: 'camera:41', mediaDeviceType: overrides.mediaDeviceType, nativeName: overrides.cornerNativeName ?? 'Corner native name' },
         nativeStorage: { moduleId: '20:30', syncModuleId: 30 }, settings: { exposeMotionDetected: true, homeKitSecureVideo: true },
         motion: jest.fn(), recording: () => cornerDelegate,
       }] : [])];
@@ -226,35 +233,21 @@ describe('native recording runtime composition', () => {
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(4);
   });
 
-  it('reoffers a clip once when Home never requested it and records a known unsent result on exhaustion', async () => {
+  it('retires unrequested media once and immediately offers the next clip without polling', async () => {
     const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 10 } });
+    f.media.push({ ...f.media[0], id: 102, media: f.media[0].media.replace('/request/101/', '/request/102/') });
     await f.push(); await jest.advanceTimersByTimeAsync(1);
-    await until(() => f.delegate.snapshot().state === 'ready');
-    expect((await f.state()).deliveryReceipts).toBeUndefined();
-    await jest.advanceTimersByTimeAsync(30_000);
-    await until(() => f.events.includes('delivery-retry-queued'));
-    expect((await f.state()).downloads).toHaveLength(1);
-    await jest.advanceTimersByTimeAsync(6_000);
-    await until(() => f.delegate.snapshot().state === 'ready');
-    await jest.advanceTimersByTimeAsync(30_000);
-    await until(async () => (await f.state()).downloads.length === 0);
-    expect(f.prepare).toHaveBeenCalledTimes(2);
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-    expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
-  });
-
-  it('retires a known unsent clip queued for retry when the runtime stops', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 10 } });
-    await f.push(); await jest.advanceTimersByTimeAsync(1);
-    await until(() => f.delegate.snapshot().state === 'ready');
-    await jest.advanceTimersByTimeAsync(30_000);
-    await until(() => f.events.includes('delivery-retry-queued'));
+    await until(async () => (await f.state()).downloads.length === 2 && f.delegate.snapshot().state === 'ready');
     const [asset] = (await f.state()).downloads;
-    await f.runtime.stop();
-    expect((await f.state()).downloads).toEqual([]);
+    await jest.advanceTimersByTimeAsync(30_000);
+    await until(() => f.prepare.mock.calls.length === 2 && f.delegate.snapshot().state === 'ready');
     await expect(fs.stat(asset.reference)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
-    expect(f.prepare).toHaveBeenCalledTimes(1);
+    await acknowledgeClip(f.delegate);
+    await until(async () => (await f.state()).downloads.length === 0);
+    expect(f.events).not.toContain('delivery-retry-queued');
+    expect(f.prepare).toHaveBeenCalledTimes(2);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    expect((await f.state()).deliveryReceipts?.map(row => row.status)).toEqual(['not-sent', 'acknowledged']);
   });
 
   it('preserves a terminal disposition through a failed cleanup write and advances the camera after retry', async () => {
@@ -291,253 +284,194 @@ describe('native recording runtime composition', () => {
     expect((await f.state()).deliveryReceipts).toEqual([expect.objectContaining({ status: 'not-sent' })]);
   });
 
-  it('finishes the 70-second delayed push with one catalog, one download and no further searches', async () => {
-    jest.setSystemTime(new Date('2026-12-14T16:45:31Z'));
-    const f = await setup({ clipLengthSeconds: 60, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90, retryIntervalSeconds: 3 } });
-    await jest.advanceTimersByTimeAsync(70_000);
-    await f.push(f.notification('delayed', { created_at: '2026-12-14T16:46:41Z', video: '0' }));
+  it('scans a camera once for due alerts and collects all distinct IDs inside both inclusive bounds', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, clipLookbackSeconds: 60, maxJobAgeSeconds: 15,
+      matchToleranceSeconds: 0, maxRetries: 0 } });
+    await jest.advanceTimersByTimeAsync(65_000);
+    const now = Date.now();
+    const row = (id: number, offset: number) => ({ ...f.media[0], id, created_at: new Date(now + offset).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/' + id + '/') });
+    f.media.push(row(108, 1), row(107, 0), row(106, -60_001), row(102, -60_000), row(102, -60_000), row(105, 0));
+    await f.push(f.notification('first'));
+    await f.push(f.notification('second'));
     await until(() => f.events.includes('job-retrieved') && f.delegate.snapshot().state === 'ready');
+    expect(f.events).toContain('job-coalesced');
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([102, 105, 107]);
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(4);
+    expect(f.transport.getJson).toHaveBeenCalledTimes(5);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(3);
+    expect(f.events).not.toContain('delivery-expired');
     expect((await f.state()).core?.queue).toEqual([]);
-    // Wait for the real receipt write (including directory sync) before
-    // jumping the fake clock past the entire provider request budget.
-    const writes = jest.spyOn(secureJson, 'writeOwnerOnlyJsonFile');
-    try {
-      await acknowledgeClip(f.delegate);
-      await until(async () => (await f.state()).downloads.length === 0);
-      await Promise.all(writes.mock.results.map(result => result.value));
-    } finally { writes.mockRestore(); }
-    await jest.advanceTimersByTimeAsync(11 * 60_000);
-    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
+  });
+
+  it('delivers the available USB page once and reports an unsupported continuation', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 0 } });
+    const list = f.transport.getJson.getMockImplementation()!;
+    f.transport.getJson.mockImplementation(async (route, options) => route.base === 'api'
+      ? { manifest_id: 91, media: f.media, pagination_key: 'private-cursor' } : list(route, options));
+    await f.push();
+    await until(() => f.delegate.snapshot().state === 'ready');
+    expect(f.events).toContain('catalog-incomplete');
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(f.reports)).not.toContain('private-cursor');
+  });
+
+  it('checks once for a delayed video after the newest coalesced alert without postponing the first scan', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, catalogRefreshSeconds: 0, retryIntervalSeconds: 2 } });
+    const first = f.notification('old');
+    await jest.advanceTimersByTimeAsync(1_000);
+    await f.push(first);
+    const latest = f.notification('new');
+    await f.push(latest);
+    await until(async () => f.events.includes('job-coalesced') && f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-    expect(f.events).not.toContain('acquisition-missing');
+    expect((await f.state()).core?.queue[0].deadline).toBe(latest.receivedAt + 900_000);
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date(Date.now()).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(2_000);
+    await until(() => f.events.includes('job-retrieved'));
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
+  });
+
+  it.each(['cam2sm_motion', 'cloud_motion'])('checks for a delayed %s clip after rejecting a newer candidate', async event_type => {
+    const f = await setup({ mediaDeviceType: 'catalina', config: {
+      initialDelaySeconds: 0, catalogRefreshSeconds: 0, retryIntervalSeconds: 2, maxRetries: 1 } });
+    await jest.advanceTimersByTimeAsync(1_000);
+    const at = Date.now();
+    const row = (id: number, time: number) => ({ ...f.media[0], id, created_at: new Date(time).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/' + id + '/') });
+    if (event_type === 'cam2sm_motion') {
+      const rejected = row(102, at);
+      f.media.push(rejected);
+      f.transport.validateMediaUrl.mockImplementation(location => {
+        if (location === rejected.media) throw new BlinkOperationNotStartedError('invalid-native-route');
+        return location;
+      });
+    } else {
+      const older = { cameraId: 'camera:40', recordedAt: at - 1_000, location: '/older', mediaId: '101' };
+      f.client.listCloudRecordings
+        .mockResolvedValueOnce({ clips: [older, { ...older, recordedAt: at, location: '/rejected', mediaId: '102' }], incomplete: false })
+        .mockResolvedValueOnce({ clips: [{ ...older, recordedAt: at, location: '/delayed', mediaId: '103' }], incomplete: false });
+      const download = f.client.downloadCloudRecording.getMockImplementation()!;
+      f.client.downloadCloudRecording.mockImplementation((device, clip, directory, options) => clip.mediaId === '102'
+        ? Promise.reject(new BlinkHttpError('clip unavailable', 404, '', '/rejected', 'GET'))
+        : download(device, clip, directory, options));
+    }
+
+    await f.push(f.notification('motion', { event_type }));
+    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+    expect((await f.state()).consumed).toHaveLength(1);
+    f.media.splice(1, 1, row(103, at));
+    await jest.advanceTimersByTimeAsync(2_000);
+    await until(() => f.events.includes('job-retrieved'));
+
+    expect((await f.state()).consumed.map(identity => {
+      const parts = JSON.parse(identity);
+      return event_type === 'cam2sm_motion' ? parts[3] : Number(parts[5]);
+    })).toEqual([101, 103]);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
+  });
+
+  it('offers backlog immediately and finds a late older clip on just one follow-up', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, retryIntervalSeconds: 3, catalogRefreshSeconds: 0 } });
+    await jest.advanceTimersByTimeAsync(70_000);
+    const at = Date.now();
+    f.media[0].created_at = new Date(at - 10_000).toISOString();
+    await f.push();
+    await until(async () => f.delegate.snapshot().state === 'ready' && !(await f.state()).core?.operation);
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
+    f.media.push({ ...f.media[0], id: 102, created_at: new Date(at - 20_000).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    await jest.advanceTimersByTimeAsync(3_000);
+    await until(() => f.events.includes('job-retrieved'));
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
+    expect(f.publicMotion).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 10])('ends empty listings cleanly with at most one follow-up (budget %i)', async maxRetries => {
+    const f = await setup({ config: { initialDelaySeconds: 0, catalogRefreshSeconds: 0, maxRetries } });
+    f.media.length = 0;
+    await f.push();
+    await until(async () => f.events.includes('catalog-ready') && !(await f.state()).core?.operation);
+    await jest.advanceTimersByTimeAsync(5_000);
+    await until(() => f.events.includes('job-empty'));
+    await jest.advanceTimersByTimeAsync(90_000);
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(maxRetries ? 2 : 1);
     expect(f.events).not.toContain('job-exhausted');
   });
 
-  it.each([[5_000, 5], [15_000, 15], [90_000, 90]])(
-    'matches an eligible clip %i ms before the alert at the %i second tolerance boundary', async (lead, tolerance) => {
-      const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: tolerance } });
-      await jest.advanceTimersByTimeAsync(lead);
-      await f.push();
-      await until(() => f.events.includes('job-retrieved'));
-      expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-      expect((await f.state()).core?.queue).toEqual([]);
+  it.each(['cam2sm_motion', 'cloud_motion'])('pins the first eligible window when a slower %s read overlaps another scan', async event_type => {
+    const f = await setup({ secondCamera: true, mediaDeviceType: 'catalina', config: {
+      initialDelaySeconds: 10, clipLookbackSeconds: 10, catalogRefreshSeconds: 0, maxRetries: 0 } });
+    const recordedAt = Date.now();
+    const first = f.notification('first', { event_type }), corner = f.notification('corner', { event_type, camera: '41' });
+    const gate = deferred<void>();
+    const list = f.transport.getJson.getMockImplementation()!;
+    f.media[0].device_name = 'Corner native name';
+    f.transport.getJson.mockImplementation(async (route, options) => {
+      if (route.base === 'api') await gate.promise;
+      return list(route, options);
     });
-
-  it.each([[4_999, 90], [70_000, undefined], [90_001, 90], [5_000, 0]] as const)(
-    'keeps a %i ms lead as catch-up at tolerance %j and waits for the current clip', async (lead, tolerance) => {
-      const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: tolerance } });
-      await jest.advanceTimersByTimeAsync(lead);
-      const wakeAt = Date.now();
-      await f.push();
-      await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
-      expect((await f.state()).core?.queue).toHaveLength(1);
-      expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-      f.media.push({ ...f.media[0], id: 102, created_at: new Date(wakeAt).toISOString(),
-        media: f.media[0].media.replace('/request/101/', '/request/102/') });
-      await jest.advanceTimersByTimeAsync(60_001);
-      await until(() => f.events.includes('job-retrieved'));
-      expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
-      expect((await f.state()).core?.queue).toEqual([]);
+    f.client.listCloudRecordings.mockImplementation(async () => {
+      await gate.promise;
+      return { clips: [{ cameraId: 'camera:41', recordedAt, location: '/clip', mediaId: '101' }], incomplete: false };
     });
-
-  it('keeps searching after a second motion even while the first delayed clip is still listed', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90, retryIntervalSeconds: 3 } });
-    await jest.advanceTimersByTimeAsync(70_000);
-    await f.push(f.notification('first'));
-    await until(() => f.events.includes('job-retrieved') && f.delegate.snapshot().state === 'ready');
-    await acknowledgeClip(f.delegate);
-    await until(async () => (await f.state()).downloads.length === 0);
-    await jest.advanceTimersByTimeAsync(3_000);
-    await f.push(f.notification('second'));
-    await jest.advanceTimersByTimeAsync(57_001);
-    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
-    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['second']);
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date(Date.now() - 50_000).toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    await jest.advanceTimersByTimeAsync(60_001);
-    await until(() => f.events.filter(event => event === 'job-retrieved').length === 2);
-    expect((await f.state()).core?.queue).toEqual([]);
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
-  });
-
-  it('waits for a new clip when the only earlier row is six seconds old on a 60-second camera', async () => {
-    const f = await setup({ clipLengthSeconds: 60, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
+    await jest.advanceTimersByTimeAsync(5_000);
+    await f.push(f.notification('later-due', { event_type }));
+    await f.push(first);
+    await f.push(corner);
+    await jest.advanceTimersByTimeAsync(5_000);
+    await until(() => f.client.listCloudRecordings.mock.calls.length > 0 || f.transport.getJson.mock.calls.length > 1);
     await jest.advanceTimersByTimeAsync(6_000);
-    const wakeAt = Date.now();
-    await f.push();
-    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
-    expect((await f.state()).core?.queue).toHaveLength(1);
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date(wakeAt).toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    await jest.advanceTimersByTimeAsync(60_001);
-    await until(() => f.events.includes('job-retrieved'));
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
-  });
-
-  it('accepts the second of two delayed recordings inside one tolerance window only after its own download', async () => {
-    const f = await setup({ clipLengthSeconds: 10, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
-    await jest.advanceTimersByTimeAsync(12_000);
-    await f.push(f.notification('first'));
-    await until(() => f.events.includes('job-retrieved'));
-    await jest.advanceTimersByTimeAsync(20_000);
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date().toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    await jest.advanceTimersByTimeAsync(12_000);
-    await f.push(f.notification('second'));
-    expect((await f.state()).core?.queue).toHaveLength(1);
-    await jest.advanceTimersByTimeAsync(28_001);
-    await until(() => f.events.filter(event => event === 'job-retrieved').length === 2);
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    gate.resolve();
+    await until(async () => !(await f.state()).core?.queue.length);
     expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
-    expect((await f.state()).core?.queue).toEqual([]);
+    expect(f.transport.downloadMedia.mock.calls.length + f.client.downloadCloudRecording.mock.calls.length).toBe(1);
+    expect((await f.state()).downloads[0]?.cameraId).toBe('camera:41');
   });
 
-  it('preserves shared catalog ambiguity when another alert downloads the first candidate', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
-    const firstClip = Date.now();
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date(firstClip + 30_000).toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    await jest.advanceTimersByTimeAsync(150_000);
-    await f.push(f.notification('first', { created_at: new Date(firstClip + 50_000).toISOString() }));
-    await f.push(f.notification('second', { created_at: new Date(firstClip + 90_000).toISOString() }));
-    await until(() => f.events.includes('job-retrieved') || f.events.includes('acquisition-missing'));
-    await until(async () => !(await f.state()).core?.operation);
-    expect(f.events).not.toContain('job-retrieved');
-    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
-    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['first', 'second']);
-  });
-
-  it('retains ambiguity from a drained catalog before a later alert refreshes it', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90,
-      catalogRefreshSeconds: 1, retryIntervalSeconds: 60 } });
-    const firstClip = Date.now();
-    const earlierClip = (id: number, offset: number) => ({ ...f.media[0], id,
-      created_at: new Date(firstClip + offset).toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/' + id + '/') });
-    f.media.push(earlierClip(102, 30_000));
-    await jest.advanceTimersByTimeAsync(70_000);
-    await f.push(f.notification('first'));
-    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
-
-    // This push was already due when the first catalog was requested.
-    // The newly listed clip lies inside the earlier ambiguous group.
-    f.media.push(earlierClip(103, 20_000));
-    await f.push(f.notification('late', { created_at: new Date(firstClip + 65_000).toISOString() }));
-    await jest.advanceTimersByTimeAsync(1_001);
-    await until(() => f.events.includes('job-retrieved')
-      || f.events.filter(event => event === 'acquisition-missing').length === 2);
-    await until(async () => !(await f.state()).core?.operation);
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102, 103]);
-    expect(f.events).not.toContain('job-retrieved');
-    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['first', 'late']);
-  });
-
-  it('does not promote an ambiguous backlog as each older row is consumed', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
-    await jest.advanceTimersByTimeAsync(20_000);
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date().toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    await jest.advanceTimersByTimeAsync(50_000);
-    await f.push();
-    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
-    expect((await f.state()).core?.queue).toHaveLength(1);
-    expect(f.events).not.toContain('job-retrieved');
-
-    // A later catalog can publish a new recording that finished before the alert.
-    f.media.push({ ...f.media[0], id: 103, created_at: new Date(Date.now() - 10_000).toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/103/') });
-    await jest.advanceTimersByTimeAsync(60_001);
-    await until(() => f.events.includes('job-retrieved')
-      || f.events.filter(event => event === 'acquisition-missing').length === 2);
-    expect(f.events).toContain('job-retrieved');
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102, 103]);
-    expect((await f.state()).core?.queue).toEqual([]);
-    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
-  });
-
-  it.each([true, false])('retains a delayed match after an unrelated catch-up download (success: %s)', async success => {
-    const f = await setup({ config: { initialDelaySeconds: 60, matchToleranceSeconds: 15 } });
-    await jest.advanceTimersByTimeAsync(10_000);
-    await f.push();
-    await jest.advanceTimersByTimeAsync(40_000);
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date().toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    if (!success) {
-      const download = f.transport.downloadMedia.getMockImplementation()!;
-      f.transport.downloadMedia.mockImplementationOnce(download).mockRejectedValueOnce(new OperationTimeoutError());
-    }
-    await jest.advanceTimersByTimeAsync(20_001);
-    await until(() => f.events.includes('job-retrieved'));
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual(success ? [101, 102] : [101]);
-    expect(f.events).not.toContain('job-cancelled');
-    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
-    expect((await f.state()).core?.queue).toEqual([]);
-  });
-
-  it('never treats a catalog prepared before the alert as evidence of a delayed recording', async () => {
-    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
-    f.media.push({ ...f.media[0], id: 102, device_name: 'Corner native name',
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    await f.push(f.notification('other-camera', { camera: '41' }));
-    await until(() => f.events.includes('job-retrieved'));
-    await jest.advanceTimersByTimeAsync(10_000);
-    await f.push(f.notification('newer'));
-    await until(async () => f.events.includes('acquisition-missing') && !(await f.state()).core?.operation);
+  it('keeps a new alert for the second camera separate from a shared listing already in flight', async () => {
+    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0, maxRetries: 0, catalogRefreshSeconds: 0 } });
+    const list = f.transport.getJson.getMockImplementation()!;
+    let listings = 0;
+    f.transport.getJson.mockImplementation(async (route, options) => {
+      if (route.base === 'api' && ++listings === 1) {
+        const first = { manifest_id: 91, media: [...f.media], page_size: 1000, pagination_key: null };
+        await f.push(f.notification('corner-new', { camera: '41' }));
+        f.media.push({ ...f.media[0], id: 102, device_name: 'Corner native name',
+          media: f.media[0].media.replace('/request/101/', '/request/102/') });
+        return first;
+      }
+      return list(route, options);
+    });
+    await f.push(f.notification('entry-first'));
+    await f.push(f.notification('corner-first', { camera: '41' }));
+    await until(async () => f.events.includes('job-empty') && !(await f.state()).core?.queue.length);
+    expect(listings).toBe(2);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
-    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['newer']);
-    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
   });
 
-  it('keeps a delayed alert pending after a candidate download fails', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0, matchToleranceSeconds: 90 } });
-    f.transport.downloadMedia.mockRejectedValueOnce(new OperationTimeoutError());
-    await jest.advanceTimersByTimeAsync(70_000);
+  it('keeps a same-tick alert arriving during a listing eligible for a later fresh scan', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 0, catalogRefreshSeconds: 0 } });
+    const list = f.transport.getJson.getMockImplementation()!;
+    let during = true;
+    f.transport.getJson.mockImplementation(async (route, options) => {
+      if (route.base === 'api' && during) {
+        during = false;
+        await f.push(f.notification('newer'));
+      }
+      return list(route, options);
+    });
     await f.push();
-    await until(async () => f.events.includes('download-invalid-media') && !(await f.state()).core?.operation);
-    expect((await f.state()).core?.queue).toHaveLength(1);
-    expect(f.events).not.toContain('job-retrieved');
-    await jest.advanceTimersByTimeAsync(60_001);
-    await until(() => f.events.includes('job-retrieved'));
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
-    expect((await f.state()).consumed).toHaveLength(1);
-  });
-
-  it.each([true, false])('keeps a later wake pending through a catalog with only the prior clip (previously sent: %s)', async previouslySent => {
-    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 2 } });
-    if (previouslySent) {
-      await f.push(f.notification('first')); await jest.advanceTimersByTimeAsync(1);
-      await until(() => f.delegate.snapshot().state === 'ready');
-      await acknowledgeClip(f.delegate);
-      await until(async () => (await f.state()).downloads.length === 0 && !(await f.state()).core?.operation);
-    }
-
-    await jest.advanceTimersByTimeAsync(3_000);
-    const nextWakeAt = Date.now();
-    await f.push(f.notification('second'));
-    if (!previouslySent) {
-      await jest.advanceTimersByTimeAsync(1);
-      await until(() => f.delegate.snapshot().state === 'ready');
-      await acknowledgeClip(f.delegate);
-      await until(async () => (await f.state()).downloads.length === 0 && !(await f.state()).core?.operation);
-    }
-    await jest.advanceTimersByTimeAsync(60_000);
-    await until(async () => f.events.filter(event => event === 'catalog-ready').length === 2 && !(await f.state()).core?.operation);
-    expect((await f.state()).core?.queue.map(job => job.observation.eventId)).toEqual(['second']);
+    await until(() => f.events.includes('job-empty'));
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
-
-    f.media.push({ ...f.media[0], id: 102, created_at: new Date(nextWakeAt).toISOString(),
-      media: f.media[0].media.replace('/request/101/', '/request/102/') });
-    await jest.advanceTimersByTimeAsync(60_001);
-    await until(() => f.delegate.snapshot().state === 'ready');
-    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
-    expect((await f.state()).consumed.map(value => JSON.parse(value)[3])).toEqual([101, 102]);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(2);
   });
 
-  it('waits for the configured delay and collects the older clip before the exact match in a single catalog', async () => {
+  it('waits for the configured delay and collects the oldest clip first in a single catalog', async () => {
     const f = await setup();
     await jest.advanceTimersByTimeAsync(10_000);
     const occurredAt = Date.now();
@@ -649,6 +583,39 @@ describe('native recording runtime composition', () => {
     expect(identities).toContain(stillRecent);
   });
 
+  it('skips a consumed USB clip at a pinned cutoff even after its identity is evicted', async () => {
+    const config = { initialDelaySeconds: 0, maxJobAgeSeconds: 10, maxRetries: 0 };
+    const owner = await setup({ secondCamera: true, config });
+    await owner.runtime.stop();
+    const saved = await owner.state(), boundary = Date.now();
+    const consumedCorner = JSON.stringify([10, 20, 30, 102, 'Corner native name', boundary]);
+    saved.consumed = [consumedCorner, ...Array.from({ length: 2_047 }, (_, index) =>
+      JSON.stringify([10, 20, 30, index + 1_000, 'Entry native name', index === 0 ? boundary - 1 : boundary + 10_000]))];
+    await writeOwnerOnlyJsonFile(path.join(owner.runtime.directory, 'state.json'), saved);
+    const f = await setup({ secondCamera: true, config });
+    const gate = deferred<void>();
+    const download = f.transport.downloadMedia.getMockImplementation()!;
+    f.transport.downloadMedia.mockImplementationOnce(async (location, options) => {
+      await gate.promise;
+      return download(location, options);
+    });
+    await jest.advanceTimersByTimeAsync(10_000);
+    f.media[0].created_at = new Date(Date.now()).toISOString();
+    f.media.push({ ...f.media[0], id: 102, device_name: 'Corner native name', created_at: new Date(boundary).toISOString(),
+      media: f.media[0].media.replace('/request/101/', '/request/102/') });
+    try {
+      await f.push(f.notification('entry'));
+      await f.push(f.notification('corner', { camera: '41' }));
+      await until(() => f.transport.downloadMedia.mock.calls.length === 1);
+      await jest.advanceTimersByTimeAsync(1_000);
+    } finally { gate.resolve(); }
+    await until(async () => !(await f.state()).core?.queue.length);
+
+    expect((await f.state()).consumed).not.toContain(consumedCorner);
+    expect(f.transport.downloadMedia.mock.calls.map(([location]) => location)).toEqual([f.media[0].media]);
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
+  });
+
   it('restores an exhausted real receiver on explicit retry without rebinding or losing durable ownership and acknowledgments', async () => {
     class Worker implements FcmWorkerHandle {
       private message?: (value: unknown) => void;
@@ -704,7 +671,7 @@ describe('native recording runtime composition', () => {
       await activate(workers[2]);
       notify(workers[2], 'before-outage'); notify(workers[2], 'during-outage', enabledAt + 1);
       await until(() => workers[2].send.mock.calls.filter(([message]) => message.type === 'ack').length === 2);
-      expect(f.publicMotion).toHaveBeenCalledTimes(2);
+      expect(f.publicMotion).toHaveBeenCalledTimes(1); // An unseen notification from the outage cannot replay public motion.
       expect(receiver.snapshot().persistentIds).toEqual(['before-outage', 'during-outage']);
       expect(f.client.registerMotionNotificationKey).toHaveBeenCalledTimes(1);
       expect((await f.state()).remoteOperations).toEqual(ownership);
@@ -1144,7 +1111,7 @@ describe('native recording runtime composition', () => {
 
   it.each([
     [{ hsv: false }, {}, 'hsv-disabled'],
-    [{}, { event_type: 'cloud_motion' }, 'event-not-native'],
+    [{}, { event_type: 'cloud_motion' }, 'missing-cloud-binding'],
     [{ nativeStorage: false }, {}, 'missing-module'],
   ] as const)('reports the HSV gate without exposing provider event identity: %s', async (options, values, reason) => {
     const f = await setup(options);
@@ -1152,6 +1119,16 @@ describe('native recording runtime composition', () => {
     expect(f.events).toContain(`motion-suppressed-${reason}`);
     expect(f.transport.postEmpty).not.toHaveBeenCalled();
     expect(JSON.stringify(f.reports)).not.toContain('private-provider-message');
+  });
+
+  it('recovers a saved video after a late push without replaying stale public motion', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 0 } });
+    const late = f.notification();
+    await jest.advanceTimersByTimeAsync(60_001);
+    await f.push({ ...late, receivedAt: Date.now() });
+    await until(() => f.delegate.snapshot().state === 'ready');
+    expect(f.publicMotion).not.toHaveBeenCalled();
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
   });
 
   it('reports inactive Home permission and survives a throwing log observer', async () => {
@@ -1308,7 +1285,7 @@ describe('native recording runtime composition', () => {
   });
 
   it('ends an unsupported clip URL before dispatch and allows another camera to use the catalog', async () => {
-    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0 } });
+    const f = await setup({ secondCamera: true, config: { initialDelaySeconds: 0, maxRetries: 0 } });
     f.media.push({ ...f.media[0], id: 102, device_name: 'Corner native name',
       media: '/api/v1/accounts/10/networks/20/sync_modules/30/local_storage/manifest/91/clip/request/102/' });
     f.transport.validateMediaUrl.mockImplementationOnce(() => { throw new BlinkOperationNotStartedError('invalid-native-route'); });
@@ -1327,8 +1304,8 @@ describe('native recording runtime composition', () => {
     expect(f.cornerReady).toHaveBeenCalledWith(true);
   });
 
-  it('finishes a timed-out prepared download and records the next motion without restarting the runtime', async () => {
-    const f = await setup({ config: { initialDelaySeconds: 0 } });
+  it('waits for a fresh listing before retrying a terminally rejected USB clip on later motion', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, maxRetries: 0 } });
     f.transport.downloadMedia.mockRejectedValueOnce(new OperationTimeoutError());
     await f.push(); await jest.advanceTimersByTimeAsync(0);
     await until(async () => f.events.includes('download-invalid-media') && !(await f.state()).core?.operation);
@@ -1337,9 +1314,13 @@ describe('native recording runtime composition', () => {
     expect(failed.core?.queue).toEqual([]);
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(2); expect(f.transport.getJson).toHaveBeenCalledTimes(3);
     expect(f.prepare).not.toHaveBeenCalled(); expect(f.readyMotion).not.toHaveBeenCalled();
-    await f.push(f.notification('next-motion')); await jest.advanceTimersByTimeAsync(0);
+    await f.push(f.notification('next-motion'));
+    await jest.advanceTimersByTimeAsync(59_999);
+    await until(async () => !(await f.state()).core?.operation);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
     await until(() => f.events.includes('offered'));
-    expect(f.transport.postEmpty).toHaveBeenCalledTimes(3); expect(f.transport.getJson).toHaveBeenCalledTimes(4);
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(4); expect(f.transport.getJson).toHaveBeenCalledTimes(6);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2); expect(f.prepare).toHaveBeenCalledTimes(1);
     expect(f.readyMotion).toHaveBeenLastCalledWith(true);
   });
@@ -1430,6 +1411,119 @@ describe('native recording runtime composition', () => {
     expect(f.delegate.snapshot().bytes).toBe(0);
   });
 
+  it('shares a filtered account scan across due cameras and sends cloud clips through the same delegate', async () => {
+    const f = await setup({ secondCamera: true, mediaDeviceType: 'catalina', config: { initialDelaySeconds: 0, maxRetries: 0 } });
+    const recordedAt = Date.now();
+    const clip = { mediaId: '1234', recordedAt, location: '/private-url', cameraId: 'camera:40' };
+    f.client.listCloudRecordings.mockResolvedValue({ clips: [clip, { ...clip, mediaId: '1235', cameraId: 'camera:41' },
+      { ...clip, cameraId: 'camera:42' }, { ...clip, mediaId: '1236', recordedAt: recordedAt - 1 }], incomplete: true });
+    await f.push(f.notification('one', { event_type: 'cloud_motion' }));
+    await f.push(f.notification('two', { event_type: 'cloud_motion', camera: '41' }));
+    await until(() => f.delegate.snapshot().state === 'ready' && f.devices[1].recording()?.snapshot().state === 'ready');
+    expect(f.client.listCloudRecordings).toHaveBeenCalledTimes(1);
+    expect(f.client.listCloudRecordings.mock.calls[0][0].map(d => d.providerId)).toEqual([40, 41]);
+    expect(f.client.listCloudRecordings.mock.calls[0].slice(1, 3)).toEqual([recordedAt, recordedAt]);
+    expect(f.events).toContain('catalog-incomplete');
+    expect(f.client.downloadCloudRecording.mock.calls.map(([device, row]) => [device.providerId, row.mediaId]))
+      .toEqual([[40, '1234'], [41, '1235']]);
+    await acknowledgeClip(f.delegate);
+    await acknowledgeClip(f.devices[1].recording()!);
+    await until(async () => (await f.state()).downloads.length === 0);
+    const saved = await f.state();
+    expect(saved.deliveryReceipts?.map(item => item.status)).toEqual(['acknowledged', 'acknowledged']);
+    expect(JSON.stringify([saved, f.reports])).not.toContain('/private-url');
+    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+  });
+
+  it('delivers a standalone cloud recording once across fresh listings and changed URLs', async () => {
+    const f = await setup({ nativeStorage: false, mediaDeviceType: 'catalina',
+      config: { initialDelaySeconds: 0, maxRetries: 0, catalogRefreshSeconds: 0 } });
+    const row = { mediaId: '9007199254740993', recordedAt: Date.now(), location: '/first', cameraId: 'camera:40' };
+    f.client.listCloudRecordings.mockResolvedValueOnce({ clips: [row], incomplete: false })
+      .mockResolvedValue({ clips: [{ ...row, location: '/next' }], incomplete: false });
+    await f.push(f.notification('cloud', { event_type: 'cloud_motion' }));
+    await until(() => f.delegate.snapshot().state === 'ready');
+    await acknowledgeClip(f.delegate);
+    await until(async () => (await f.state()).downloads.length === 0);
+    await f.push(f.notification('cloud-again', { event_type: 'cloud_motion' }));
+    await until(() => f.events.includes('job-empty'));
+    expect(f.client.listCloudRecordings).toHaveBeenCalledTimes(2);
+    expect(f.client.downloadCloudRecording).toHaveBeenCalledTimes(1);
+    expect(f.client.createNativeStorageTransport).not.toHaveBeenCalled();
+    expect(f.events).not.toContain('job-exhausted');
+  });
+
+  it.each([0, 503])('retries the same transiently failed cloud download (%i) without relisting', async status => {
+    const f = await setup({ mediaDeviceType: 'catalina', config: {
+      initialDelaySeconds: 0, retryIntervalSeconds: 2, maxRetries: 1 } });
+    const clip = { cameraId: 'camera:40', mediaId: '123', recordedAt: Date.now(), location: '/clip' };
+    f.client.listCloudRecordings.mockResolvedValue({ clips: [clip], incomplete: false });
+    f.client.downloadCloudRecording.mockRejectedValueOnce(new BlinkHttpError('temporary', status, '', '/clip', 'GET',
+      undefined, undefined, status ? 'http' : 'network'));
+    await f.push(f.notification('cloud', { event_type: 'cloud_motion' }));
+    await until(async () => f.events.includes('download-cloud-unavailable') && !(await f.state()).core?.operation);
+    await jest.advanceTimersByTimeAsync(1_999);
+    expect(f.client.downloadCloudRecording).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.events.includes('job-retrieved'));
+    expect(f.client.downloadCloudRecording.mock.calls.map(([, row]) => row)).toEqual([clip, clip]);
+    expect(f.client.listCloudRecordings).toHaveBeenCalledTimes(1);
+    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+  });
+
+  it.each(['list', 'download'] as const)('respects account backoff on cloud %s throttling with zero spacing', async stage => {
+    const f = await setup({ mediaDeviceType: 'catalina', config: {
+      initialDelaySeconds: 0, catalogRefreshSeconds: 0, maxRetries: 1, retryIntervalSeconds: 1 } });
+    const error = new BlinkHttpError('rate limited', 429, 'Rate Limited', 'private-location', 'GET');
+    if (stage === 'list') f.client.listCloudRecordings.mockRejectedValueOnce(error);
+    else f.client.downloadCloudRecording.mockRejectedValueOnce(error);
+    f.client.listCloudRecordings.mockResolvedValue({ clips: [
+      { mediaId: '42', recordedAt: Date.now(), location: '/private-url', cameraId: 'camera:40' },
+    ], incomplete: false });
+    await f.push(f.notification('cloud', { event_type: 'cloud_motion' }));
+    await until(() => f.events.includes('acquisition-missing'));
+    await jest.advanceTimersByTimeAsync(59_999);
+    expect(f.client.listCloudRecordings).toHaveBeenCalledTimes(1);
+    expect(f.client.downloadCloudRecording).toHaveBeenCalledTimes(stage === 'download' ? 1 : 0);
+    await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.events.includes('job-retrieved'));
+    expect(f.client.listCloudRecordings).toHaveBeenCalledTimes(stage === 'download' ? 1 : 2);
+    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+  });
+
+  it.each(['list', 'download'] as const)('ends cloud %s on a plan refusal without falling back to the Sync Module', async stage => {
+    const f = await setup({ mediaDeviceType: 'catalina', config: { initialDelaySeconds: 0 } });
+    const error = new BlinkHttpError('provider refused', 403, 'Forbidden', 'private-location', 'GET');
+    if (stage === 'list') f.client.listCloudRecordings.mockRejectedValue(error);
+    else {
+      f.client.listCloudRecordings.mockResolvedValue({ clips: [
+        { mediaId: '12', recordedAt: Date.now(), location: 'private-location', cameraId: 'camera:40' },
+      ], incomplete: false });
+      f.client.downloadCloudRecording.mockRejectedValue(error);
+    }
+    await f.push(f.notification('cloud', { event_type: 'cloud_motion' }));
+    await until(() => f.events.includes('job-cancelled'));
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(f.client.listCloudRecordings).toHaveBeenCalledTimes(1);
+    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+    expect(f.prepare).not.toHaveBeenCalled();
+    expect(JSON.stringify(f.reports)).not.toContain('private-location');
+  });
+
+  it('discards cloud results when permission changes while listing', async () => {
+    const f = await setup({ mediaDeviceType: 'catalina', config: { initialDelaySeconds: 0 } });
+    const gate = deferred<Awaited<ReturnType<BlinkApi['listCloudRecordings']>>>();
+    f.client.listCloudRecordings.mockReturnValue(gate.promise);
+    await f.push(f.notification('cloud', { event_type: 'cloud_motion' }));
+    await until(() => f.client.listCloudRecordings.mock.calls.length === 1);
+    f.delegate.updateRecordingActive(false);
+    await until(() => f.events.includes('job-cancelled'));
+    expect(f.client.listCloudRecordings.mock.calls[0][3].signal?.aborted).toBe(true);
+    gate.resolve({ clips: [{ mediaId: '12', recordedAt: Date.now(), location: 'private', cameraId: 'camera:40' }], incomplete: false });
+    await until(async () => !(await f.state()).core?.operation);
+    expect(f.client.downloadCloudRecording).not.toHaveBeenCalled();
+  });
+
   it('supports cloud motion without a Sync Module and without native acquisition', async () => {
     const f = await setup({ nativeStorage: false });
     const message = f.notification('cloud', { event_type: 'cloud_motion' }); delete (message.data as Record<string, string>).network;
@@ -1445,7 +1539,7 @@ describe('native recording runtime composition', () => {
     await until(async () => (await f.state()).core?.queue[0]?.attempts === 1 && !(await f.state()).core?.operation);
     await jest.advanceTimersByTimeAsync(waitMs - 1);
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(1);
-    await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('job-exhausted'));
+    await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('job-empty'));
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
     expect(f.transport.downloadMedia).not.toHaveBeenCalled();
   });
@@ -1459,7 +1553,7 @@ describe('native recording runtime composition', () => {
     expect(f.transport.getJson.mock.calls.filter(([route]) => route.base === 'api')).toHaveLength(1);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(59_999); expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
-    await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('job-exhausted'));
+    await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('job-empty'));
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(3);
     expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
   });
@@ -2274,7 +2368,7 @@ describe('native recording runtime composition', () => {
       await expect(runtime.retryConnection()).rejects.toBeDefined();
       expect(events).not.toContain('persistence-recovered');
       expect(api.getRemoteOperationState().persistenceFailed).toBe(true);
-      await notify(); expect(motion).not.toHaveBeenCalled();
+      await notify(); expect(motion).toHaveBeenCalledTimes(1); // A local acquisition fault cannot silence public motion.
       failLatest = false;
       jest.mocked(globalThis.fetch).mockResolvedValue(new Response(JSON.stringify({ complete: false, status: 0 })));
       await Promise.all([runtime.retryConnection(), runtime.retryConnection()]);
@@ -2285,7 +2379,7 @@ describe('native recording runtime composition', () => {
       expect(api.getRemoteOperationState().stateCommand?.expiresAt).toBe(owner.expiresAt);
       await expect(api.withNativeStorageAdmission('still-excluded', async () => 'unsafe', {},
         { accountId: 10, networkId: 20, syncModuleId: 30 })).rejects.toMatchObject({ dispatched: false });
-      await notify(); expect(motion).toHaveBeenCalledTimes(1);
+      await notify(); expect(motion).toHaveBeenCalledTimes(2);
       expect(jest.mocked(globalThis.fetch).mock.calls.filter(([, request]) => request?.method === 'POST')).toHaveLength(1);
     } finally { failAll = false; failLatest = false; saving.mockRestore(); globalThis.fetch = originalFetch; }
   });

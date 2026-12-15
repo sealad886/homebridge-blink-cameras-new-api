@@ -91,6 +91,29 @@ describePosix('explicit native recording configuration migration', () => {
     expect(run(true).status).toBe(0); expect(readFileSync(file, 'utf8')).toBe(unrelated); expect(backups()).toEqual([]);
   });
 
+  it('removes nested tolerance without synthesizing a lookback or changing an explicit lookback', () => {
+    const other = { platform: 'Other', nativeRecording: { matchToleranceSeconds: 15 } };
+    const timing = { initialDelaySeconds: 70, maxJobAgeSeconds: 800, maxRetries: 4, maxCachedBytes: 67_108_864, extension: true };
+    const blink = { platform: 'BlinkCameras', deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', homeKitSecureVideo: true }] };
+    const explicit = { ...timing, clipLookbackSeconds: 300 };
+    const bytes = JSON.stringify({ platforms: [other,
+      { ...blink, nativeRecording: { ...timing, matchToleranceSeconds: 15 } },
+      { ...blink, nativeRecording: { ...explicit, matchToleranceSeconds: 'private-old-value' } },
+    ] });
+    writeFileSync(file, bytes);
+    const preview = run();
+    expect(preview.status).toBe(0);
+    expect(JSON.parse(preview.stdout)).toMatchObject({ action: 'Preview', retiredKeys: 2, removedKeys: ['nativeRecording.matchToleranceSeconds'] });
+    expect(preview.stdout + preview.stderr).not.toContain('private-old-value');
+    expect(readFileSync(file, 'utf8')).toBe(bytes);
+    expect(run(true).status).toBe(0);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ platforms: [other,
+      { ...blink, nativeRecording: timing }, { ...blink, nativeRecording: explicit }] });
+    expect(readFileSync(join(directory, backups()[0]), 'utf8')).toBe(bytes);
+    expect(JSON.parse(run(true).stdout).action).toBe('Unchanged');
+    expect(backups()).toHaveLength(1);
+  });
+
   it('is idempotent after a successful application', () => {
     writeFileSync(file, JSON.stringify({ platforms: [{ platform: 'BlinkCameras', enableMotionPolling: true,
       hksvCameras: ['Entry'] }] }));
