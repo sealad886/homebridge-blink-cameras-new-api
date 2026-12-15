@@ -520,6 +520,8 @@ describe('platform native recording and ordinary command ownership', () => {
     await notify('stale', now - 60_001);
     await notify('future', now + 1);
     expect(source.setDemand).toHaveBeenCalledWith({ motionAccessory: true, hsv: false });
+    await retryControl(platform).onSetHandler!(true);
+    expect(source.reconnect).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledWith(api.hap.Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS);
     expect(motion).not.toHaveBeenCalled();

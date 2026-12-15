@@ -131,6 +131,7 @@ export class NativeRecordingRuntime {
   private state!: NativeRecordingRuntimeState;
   private core!: NativeRecordingCoordinator;
   private source!: Pick<FcmEventSource, 'setDemand' | 'reconnect' | 'stop'>;
+  private readonly demand = { motionAccessory: false, hsv: false };
   private readonly owners = new Map<string, NativeStorageOwner>();
   private readonly devices = new Map<string, NativeRuntimeDevice>();
   private readonly cameras = new Map<string, NativeRuntimeDevice>();
@@ -179,6 +180,8 @@ export class NativeRecordingRuntime {
         || device.binding.accountId !== options.scope.accountId) throw new Error('Ambiguous native device binding');
       if (device.nativeStorage && (!Number.isSafeInteger(device.nativeStorage.syncModuleId) || device.nativeStorage.syncModuleId <= 0
         || device.nativeStorage.moduleId !== `${device.binding.networkId}:${device.nativeStorage.syncModuleId}`)) throw new Error('Invalid native module binding');
+      this.demand.motionAccessory ||= device.settings.exposeMotionDetected || !!device.ring;
+      this.demand.hsv ||= device.settings.homeKitSecureVideo;
       this.devices.set(key, device);
       this.cameras.set(device.binding.cameraId, device);
     }
@@ -306,8 +309,7 @@ export class NativeRecordingRuntime {
       if (policy) this.policyEpochs.set(device.binding.cameraId, policy.epoch);
       if (policy?.allowed) this.enabledSince.set(device.binding.cameraId, Date.now());
     }
-    await this.source.setDemand({ motionAccessory: [...this.devices.values()].some(device => device.settings.exposeMotionDetected || device.ring),
-      hsv: [...this.devices.values()].some(device => device.settings.homeKitSecureVideo) });
+    await this.source.setDemand(this.demand);
   }
 
   private reconcileKnownOperations(): Promise<void> {
@@ -347,7 +349,7 @@ export class NativeRecordingRuntime {
     }
     await this.reconcileKnownOperations();
     if (this.stopped) return;
-    if (this.active && [...this.devices.values()].some(device => device.settings.exposeMotionDetected || device.settings.homeKitSecureVideo)) {
+    if (this.active && (this.demand.motionAccessory || this.demand.hsv)) {
       await this.source.reconnect();
     }
   }
