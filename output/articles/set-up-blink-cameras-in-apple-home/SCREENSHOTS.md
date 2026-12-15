@@ -1,36 +1,33 @@
 # Screenshot provenance and reproduction
 
-These images show the plugin's production settings UI with **synthetic cameras**.
-They illustrate controls; they do not establish real-account, Home hub or iCloud
-acceptance.
+These images use the production settings UI with synthetic cameras. Verify
+recording and playback separately on your own Home setup.
 
-Captured on 16 November 2026 from main source revision
-`ab091a4bb79a79adfad6687c18f2bc64ad541395` (`1.1.0-rc.0`). The source was
-compiled in a disposable build snapshot using its locked dependencies and no
-installation lifecycle scripts. No production source or provider data was changed.
-
-The 2.0 prerelease guide reuses these illustrations of unchanged controls. They
-do not show external FFmpeg installation or qualify the changed media backend.
+Captured on 14 December 2026 from the source at
+`2f4e790d3fb7f9b9eb695df472bc5d252f559ae2` (`2.0.2-beta.2`) using the
+synthetic preview harness and compiled settings validator in an isolated
+build snapshot.
 
 ## Source and scope
 
 - [Synthetic preview harness](../../../scripts/preview-plugin-ui.mjs) and its
   compiled settings validator.
 - Actual [UI templates, styles and scripts](../../../src/homebridge-ui/public/).
-- Public Puppeteer 25.16.0 and its installed Chromium; Node.js 22.23.4 on macOS arm64.
+- Puppeteer 25.17.0, Chrome for Testing 156.0.8078.47, and Node.js 26.15.0 on macOS arm64.
 - Viewport 1000 × 1500 CSS pixels, device scale 1.5; the source harness's 800 CSS-pixel
   content area produces 1200-pixel-wide images.
 - Capture of `.blink-ui`, excluding synthetic host controls. The camera picture
   expands the first camera disclosure and ends after its first system group.
 - No image editing, replacement styles, real credentials or provider calls.
-  Keyboard focus is cleared after navigation. Timestamps are synthetic.
+  Keyboard focus is cleared after navigation. The discovery timestamp comes from
+  the synthetic inventory created when the harness starts.
 - Browser requests outside the loopback origin and data URLs are blocked.
 
 | Image | Actual UI section | Illustrated controls |
 | --- | --- | --- |
-| [Camera selection](images/cameras-in-home.png) | Cameras in Home | Camera inclusion, name, Motion Detected, recording, quality and Early Notification |
+| [Camera selection](images/cameras-in-home.png) | Cameras in Home | Camera inclusion, naming, motion, and recording controls |
 | [Live video and audio](images/live-viewing-sound.png) | Live viewing & sound | Viewing, picture quality and listening audio |
-| [Recording setup](images/recording-setup.png) | HomeKit recording | Per-camera selection, prerequisites, Early Notification and timing disclosure |
+| [Recording setup](images/recording-setup.png) | HomeKit recording | Camera selection, prerequisites, and the collapsed clip timing and storage section |
 
 ## Reproduce
 
@@ -43,9 +40,10 @@ node scripts/preview-plugin-ui.mjs --check
 node scripts/preview-plugin-ui.mjs 8891
 ```
 
-Use an existing local Puppeteer installation with its matching Chromium. It is
-an optional documentation capture tool. Set `BLINK_DOCS_PUPPETEER` to its public
-ES-module entry point if it is outside the project module search path.
+Use an existing local Puppeteer installation and a compatible Chromium build.
+Set `BLINK_DOCS_PUPPETEER` to its public ES-module entry point if it is outside
+the project module search path. Set `PUPPETEER_EXECUTABLE_PATH` to select an
+installed browser executable when needed.
 In another terminal, save this code as a temporary `capture-blink-docs.mjs` at the
 repository root and run `node capture-blink-docs.mjs`:
 

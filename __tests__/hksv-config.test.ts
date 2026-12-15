@@ -8,7 +8,6 @@ import { BlinkApi } from '../src/blink-api';
 import { CameraAccessory, DoorbellAccessory, OwlAccessory, NetworkAccessory } from '../src/accessories';
 import { NetworkAccessory as RealNetworkAccessory } from '../src/accessories/network';
 import type { BlinkHomescreen } from '../src/types';
-import { projectSettingsInventory } from '../src/settings-inventory';
 import { createApi, createLogger } from './helpers/homebridge';
 import { nativeRecordingDevicePolicy } from '../src/native-recording-config';
 import { resolveExternalFfmpegPath, probeExternalFfmpeg } from '../src/accessories/external-ffmpeg';
@@ -73,7 +72,7 @@ describe('native recording configuration and platform ownership', () => {
   afterEach(() => { api.emit('shutdown'); });
 
   it('defaults HSV off and selects qualified per-camera policies without kind collisions', () => {
-    expect(nativeRecordingDevicePolicy(undefined, { id: 1, kind: 'camera' })).toEqual({ exposeMotionDetected: true, homeKitSecureVideo: false, earlyNotificationMode: 'unmanaged' });
+    expect(nativeRecordingDevicePolicy(undefined, { id: 1, kind: 'camera' })).toEqual({ exposeMotionDetected: true, homeKitSecureVideo: false });
     const deviceSettingOverrides = ['camera:1', 'camera:2', 'camera:3', 'camera:4', 'camera:5', 'owl:1']
       .map(deviceIdentifier => ({ deviceIdentifier, homeKitSecureVideo: true }));
     expect(() => build({ deviceSettingOverrides })).not.toThrow();
@@ -101,47 +100,30 @@ describe('native recording configuration and platform ownership', () => {
     expect(() => build({ deviceSettingOverrides, exposeMotionDetected: false, enableStreaming: false })).not.toThrow();
     expect(validate({ name: 'Blink', deviceSettingOverrides, exposeMotionDetected: false, enableStreaming: false })).toBe(true);
     expect(nativeRecordingDevicePolicy({ deviceSettingOverrides, exposeMotionDetected: false }, { id: 1, kind: 'camera' }))
-      .toEqual({ exposeMotionDetected: false, homeKitSecureVideo: true, earlyNotificationMode: 'unmanaged' });
+      .toEqual({ exposeMotionDetected: false, homeKitSecureVideo: true });
   });
 
   it('reserves qualified identifiers rather than matching a different camera name or serial', () => {
     const rows = [{ deviceIdentifier: 'owl:123', homeKitSecureVideo: true, exposeMotionDetected: false },
       { deviceIdentifier: 'doorbell:123', homeKitSecureVideo: true }];
     const misleading = { id: 7, kind: 'camera' as const, name: 'owl:123', serial: 'doorbell:123' };
-    expect(nativeRecordingDevicePolicy({ deviceSettingOverrides: rows }, misleading)).toEqual({ exposeMotionDetected: true, homeKitSecureVideo: false, earlyNotificationMode: 'unmanaged' });
-    expect(nativeRecordingDevicePolicy({ deviceSettingOverrides: rows }, { id: 123, kind: 'owl' })).toEqual({ exposeMotionDetected: false, homeKitSecureVideo: true, earlyNotificationMode: 'unmanaged' });
+    expect(nativeRecordingDevicePolicy({ deviceSettingOverrides: rows }, misleading)).toEqual({ exposeMotionDetected: true, homeKitSecureVideo: false });
+    expect(nativeRecordingDevicePolicy({ deviceSettingOverrides: rows }, { id: 123, kind: 'owl' })).toEqual({ exposeMotionDetected: false, homeKitSecureVideo: true });
     expect(nativeRecordingDevicePolicy({ deviceSettingOverrides: rows }, { id: 123, kind: 'doorbell' }).homeKitSecureVideo).toBe(true);
   });
 
-  it('accepts optional early notification choices without schema defaults or feed-limit migration', () => {
-    const config = { name: 'Blink', earlyNotificationMode: 'off',
+  it('accepts retired notification choices as inert configuration alongside active settings', () => {
+    const config = { name: 'Blink', earlyNotificationMode: 'ON', disableEarlyNotification: true,
       syncModuleSettingOverrides: [{ syncModuleId: '20' }, { syncModuleId: '30', earlyNotificationMode: 'unmanaged' }],
-      deviceSettingOverrides: [{ deviceIdentifier: 'camera:1' }, { deviceIdentifier: 'owl:1', earlyNotificationMode: 'unmanaged' }],
+      deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', disableEarlyNotification: false },
+        { deviceIdentifier: 'owl:1', earlyNotificationMode: 'unmanaged', homeKitSecureVideo: true }],
       syncModuleFeedLimits: [{ syncModuleId: '20', maxFeeds: 1 }] };
-    const before = structuredClone(config);
+    const before = globalThis.structuredClone(config);
     expect(validate(config)).toBe(true);
     expect(() => build(config)).not.toThrow();
+    expect(nativeRecordingDevicePolicy(config, { id: 1, kind: 'owl' }))
+      .toEqual({ exposeMotionDetected: true, homeKitSecureVideo: true });
     expect(config).toEqual(before);
-  });
-
-  it.each([
-    { earlyNotificationMode: 'invalid' },
-    { syncModuleSettingOverrides: [{ syncModuleId: '' }] },
-    { syncModuleSettingOverrides: [{ syncModuleId: ' ' }] },
-    { syncModuleSettingOverrides: [{ syncModuleId: 20 }] },
-    { syncModuleSettingOverrides: [{ syncModuleId: '20', earlyNotificationMode: 'invalid' }] },
-    { deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', earlyNotificationMode: 'invalid' }] },
-  ])('rejects invalid early notification values in schema and before client construction: %j', config => {
-    expect(validate({ name: 'Blink', ...config })).toBe(false);
-    expect(() => build(config)).toThrow();
-    expect(BlinkApi).not.toHaveBeenCalled();
-  });
-
-  it('rejects duplicate Sync Module settings before constructing a client', () => {
-    expect(() => build({ syncModuleSettingOverrides: [
-      { syncModuleId: '20', earlyNotificationMode: 'off' }, { syncModuleId: '20', earlyNotificationMode: 'unmanaged' },
-    ] })).toThrow(/only one settings row/);
-    expect(BlinkApi).not.toHaveBeenCalled();
   });
 
   it('uses qualified selectors for camera names, settings and exclusions across kind collisions', async () => {

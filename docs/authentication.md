@@ -3,7 +3,7 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed: 23 October 2026.
+Last reviewed December 14, 2026.
 
 This guide owns operator sign-in and stored-session recovery. Architecture and
 vendor routing belong to [ADR-001](adr/001-authentication.md).
@@ -57,6 +57,11 @@ the same form; the token state remains authenticated while verification is
 pending.
 
 ## Re-authentication and token reset
+
+A polling warning by itself is no reason to clear a saved session. If Wi-Fi or
+Blink service was interrupted, restore connectivity and try **Retry Blink
+Connection** in Home. See [connection recovery](troubleshooting.md#blink-connection-failure-in-homekit)
+before replacing credentials.
 
 If you need to re-authenticate or switch Blink accounts, choose **Unlock &
 Re-authenticate** in the custom UI, then start hosted sign-in again. Unlocking

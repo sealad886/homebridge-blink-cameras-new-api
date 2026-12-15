@@ -2,41 +2,44 @@
 
 # Homebridge Blink Cameras
 
-Bring Blink cameras into Apple Home for live viewing, motion controls and optional
-recording from completed native Blink clips.
+Watch live video, arm Blink systems, and receive motion alerts in Apple Home.
+With a compatible Sync Module, you can also send completed Blink USB clips to
+HomeKit Secure Video. Recording is optional and off by default.
 
 `@sealad886/homebridge-blink-cameras-new-api` · Unofficial community plugin
 
-Last reviewed: 16 November 2026.
-
 [![npm](https://img.shields.io/npm/v/%40sealad886%2Fhomebridge-blink-cameras-new-api.svg)](https://www.npmjs.com/package/@sealad886/homebridge-blink-cameras-new-api)
-[![License](https://img.shields.io/github/license/sealad886/homebridge-blink-cameras-new-api.svg)](LICENSE)
+[![License](https://img.shields.io/github/license/sealad886/homebridge-blink-cameras-new-api.svg)](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/LICENSE)
 [![Test](https://github.com/sealad886/homebridge-blink-cameras-new-api/actions/workflows/test.yml/badge.svg)](https://github.com/sealad886/homebridge-blink-cameras-new-api/actions/workflows/test.yml)
 [![codecov](https://codecov.io/gh/sealad886/homebridge-blink-cameras-new-api/branch/main/graph/badge.svg)](https://codecov.io/gh/sealad886/homebridge-blink-cameras-new-api)
 
-**[Read the documentation](https://sealad886.github.io/homebridge-blink-cameras-new-api/)**
+**[Illustrated setup](https://sealad886.github.io/homebridge-blink-cameras-new-api/)**
+· [How it works](https://sealad886.github.io/homebridge-blink-cameras-new-api/how-it-works/)
 · [Configuration](https://sealad886.github.io/homebridge-blink-cameras-new-api/configuration/)
 · [Troubleshooting](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/)
-· [Download the offline guide](https://sealad886.github.io/homebridge-blink-cameras-new-api/offline.html)
+· [Offline guide](https://sealad886.github.io/homebridge-blink-cameras-new-api/offline.html)
 
-> Important: This plugin uses Blink's private OAuth and REST APIs. All APK-known
-> production regions use the same production OAuth host; geography changes only
-> the REST tier discovered after token issuance. Only an EU-region account has
-> live-account evidence. Non-EU accounts are not live-validated and remain covered
-> by Android 57.1 APK traces plus automated routing tests.
+## Get started
 
-Modern Blink platform plugin for Homebridge using Blink-hosted OAuth. Exposes Blink devices as proper HomeKit accessories:
+1. Install the plugin in **Homebridge → Plugins**. For video, install
+   [FFmpeg 6.1 or later](#requirements) on the same host.
+2. Open **Settings** in a desktop browser and [sign in with Blink](#sign-in-and-account-verification).
+3. Choose your cameras, click **Save**, and restart the Blink child bridge.
+   Open a camera in Apple Home to check live video and sound.
+4. For [HomeKit Secure Video](#homekit-secure-video), first play a new clip
+   from **Local Storage** in Blink. Enable recording for that camera in both
+   the plugin and Apple Home, then test a new event.
 
-- **SecuritySystem** for arm/disarm control of networks
-- **MotionSensor** for authenticated Blink push motion events
-- **Doorbell** service exposed for doorbell devices; automatic ring delivery is not implemented
-- **Switch** for enabling/disabling motion detection per device
-- **Camera** live video/audio and snapshots, with an optional manual snapshot-refresh switch
-- **Opt-in HomeKit Secure Video** from completed native Blink USB clips, delivered
-  through each camera’s existing Home accessory; see the per-camera setup below
-- **Connection monitor and retry control** for provider outages
-- **Optional TemperatureSensor** for traditional cameras reporting temperature;
-  default off, with global and per-device settings
+**Release channels** · [Stable 2.0.1](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1)
+includes per-camera clip queues. The **2.0.2 beta** adds automatic startup
+recovery after a network failure, clearer polling warnings, and better matching
+when an alert arrives after capture. See the [changelog](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/CHANGELOG.md)
+before choosing a prerelease.
+
+This plugin uses private Blink interfaces. Live sign-in has been verified with
+an EU account. Other regions have routing tests and Android app evidence only.
+The production OAuth host is shared across regions. Blink selects the REST
+tier after sign-in.
 
 The current static API catalog is recovered from Blink Android 59.2
 (`versionCode` 29823413), with Android 57.1 retained as the comparison and
@@ -59,13 +62,11 @@ change these private interfaces without notice.
 
 ## Features and supported devices
 
-- ✅ **Proper HomeKit SecuritySystem** - Arm/disarm networks using the Security System tile in Home app
-- ✅ **Motion Detection** - Receive motion alerts in HomeKit when your cameras detect motion
-- **Doorbell devices** - Motion controls, sensors and a HomeKit Doorbell service; see the ring-event limitation below
-- ✅ **Status Polling** - Automatically syncs device states with Blink cloud
-- ✅ **OAuth Authentication** - Modern OAuth 2.0 with automatic token refresh
-- ✅ **Blink-hosted MFA** - Password and hosted MFA stay on Blink's sign-in page
-- ✅ **Retry Logic** - Bounded retries for eligible reads, rate limits and server errors; ambiguous liveview/completion POSTs are not replayed
+The plugin uses Blink push messages for motion and polls for device status.
+It refreshes the stored session, reports connection faults, and exposes a
+**Retry Blink Connection** switch. Cameras support live video, listening audio,
+snapshots, and an optional manual snapshot refresh. Two-way talk and automatic
+doorbell ring notifications are unavailable.
 
 ### Supported devices
 
@@ -101,7 +102,7 @@ Note: Blink only has armed/disarmed states, so all "armed" modes map to Blink's 
 ## Requirements
 
 - Homebridge 1.11.1 or later
-- Node.js 20.3+, 22, 24 or 26 (see [package engines](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/package.json))
+- Node.js 20.3 or later within 20.x, or Node.js 22, 24, or 26 (see [package engines](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/package.json))
 - A Blink account
 - For live streaming and HomeKit recording, a separately installed **FFmpeg 6.1 or later** with H.264, Opus and AAC support. The plugin does not bundle FFmpeg. See [media requirements](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/#packaged-codec-requirements).
 
@@ -170,7 +171,7 @@ Never put passwords or verification codes into plugin settings.
 Plugin settings have five sections: **Overview & connection**, **Cameras in
 Home**, **HomeKit recording**, **Live viewing & sound**, and **Advanced &
 troubleshooting**. Choose cameras from discovery rather than entering IDs.
-Account maintenance and diagnostic recording are under Advanced.
+Account maintenance and diagnostic logging are under Advanced.
 
 Edits remain a draft until you click Homebridge’s **Save**. Save closes settings
 and offers the normal restart workflow; restart the Blink child bridge to apply
@@ -216,16 +217,18 @@ on the installed host and source; synthetic tests do not establish playback.
 See [streaming and quality](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/) for codec requirements, profiles,
 2K input, software encoding, transport guards and known security limitations.
 
+### What the included helper does
+
+The package includes a small program for your operating system. It protects
+live video and audio packets on their way to Apple Home. The plugin also uses
+it to start your installed FFmpeg with limits on the process. FFmpeg converts
+the media. The helper never polls Blink or asks the Sync Module for clips.
+
+See [supported hosts and how the helper works](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/#what-the-included-helper-does).
+
 ### Two-way talk status
 
 Talkback remains disabled. See the [talkback guard](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/#two-way-talk-status).
-
-The package retains a small protection helper for HomeKit encryption and guarded
-process launch; it contains no FFmpeg codec libraries. The release workflow
-verifies that helper, its corresponding source and installed behavior with an
-external FFmpeg installation on all five supported targets. The
-[hardening ledger](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/plans/security-hardening.md)
-records security evidence and remaining acceptance limits.
 
 ## HomeKit Secure Video
 
@@ -234,7 +237,7 @@ motion clips to the same camera’s saved Home timeline after download and local
 preparation. Live viewing remains independent; this does not replace the live
 feed or create a separate replay camera.
 
-The Pi is a temporary processing and delivery host, not a recording backup.
+Homebridge keeps only temporary working copies. Save important clips separately.
 Preparation repairs recoverable timing problems automatically. If normal conversion
 fails, one salvage pass uses the remaining preparation budget. When audio cannot
 be recovered, usable video can be delivered with an AAC silence track; the normal
@@ -284,16 +287,19 @@ and the [recording setup checklist](https://sealad886.github.io/homebridge-blink
 Use the actual discovered camera identity. The plugin owns a push receiver and
 registers its delivery token against its existing authenticated Blink client.
 Firebase console access and phone/tablet notification tokens are not required.
-A public sensor named **<camera name> Motion Detected** reports motion promptly;
+A public sensor named `<camera name> Motion Detected` reports motion promptly;
 its existing service identity is preserved. Motion exposure and recording are
 independent options: either one keeps the shared push receiver active.
 
-For an enabled recording camera, each motion event schedules a delayed native
-clip lookup. Ready jobs run in FIFO order, missing clips requeue within bounded
-limits, and each Sync Module's catalog refresh interval prevents rapid repeated
-preparation. An unresolved accepted operation remains owned across a timeout or
-restart instead of causing a replacement POST. Normal state polling prepares no
-USB catalogs. No video, thumbnail or other data file is uploaded to Blink.
+A motion alert schedules a check for completed clips from that camera, normally
+after 60 seconds. The plugin downloads eligible clips in capture order. Devices
+on the same Sync Module share its catalog. Ordinary status polls never request
+that catalog. A missing clip can trigger a limited number of retries.
+
+Starting with 2.0.2-beta.2, the plugin handles alerts before or after capture
+without changing the camera's notification preference. A successful download
+of a clear match can end the search even when the clip started before the alert.
+See [clip matching and scheduling](https://sealad886.github.io/homebridge-blink-cameras-new-api/configuration/#clip-matching-and-scheduling).
 
 The completed video is downloaded before a finite local recording is offered to
 HomeKit. Recording uses the externally installed FFmpeg; ordinary live viewing remains
@@ -322,13 +328,15 @@ It creates a private original-byte backup before an explicitly requested change.
 
 ## Troubleshooting
 
-Use the [troubleshooting guide](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/) for connection faults,
-recovery, motion, rate limits and runtime checks. Use
-[bounded diagnostics](https://sealad886.github.io/homebridge-blink-cameras-new-api/diagnostics/) when collecting evidence.
-HomeKit bridge audit entries are logged at INFO with an explicit UTC datetime and
-camera/accessory name, including motion detections and clears, characteristic
-requests/results, and camera control lifecycles. Debug mode is not required.
-A cached snapshot or a Live label alone does not prove sustained video/audio.
+- **No clip in Blink** — Check the camera's motion setting, arming, and
+  Local Storage first. Homebridge needs a playable source clip.
+- **Clip in Blink but missing in Home** — Compare the motion, download, and
+  Home delivery logs with the camera's [recording permissions](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/#motion-arrives-but-no-home-recording-appears).
+- **Connection warning** — Check [which recovery step applies](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/#blink-connection-failure-in-homekit)
+  before signing in again.
+- **Live video fails** — Verify FFmpeg and the [included helper](#what-the-included-helper-does)
+  separately. Keep tokens, callback addresses, and clips out of shared
+  [diagnostics](https://sealad886.github.io/homebridge-blink-cameras-new-api/diagnostics/).
 
 ## Documentation and development
 
@@ -343,11 +351,11 @@ each topic and separates current guidance from historical evidence.
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for current release notes and migration history.
+See [CHANGELOG.md](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/CHANGELOG.md) for current release notes and migration history.
 
 ## License
 
-The JavaScript plugin is MIT - see [LICENSE](LICENSE). Native protection-helper development
+The JavaScript plugin uses the [MIT license](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/LICENSE). Native helper development
 sources are GPL-3.0-or-later; see [native/COPYING](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/native/COPYING) and the pinned
 dependency notices under [native/dependencies](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/native/dependencies/README.md).
 Release packages include verified protection helpers and their corresponding

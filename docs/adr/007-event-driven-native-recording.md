@@ -2,10 +2,10 @@
 
 Date: 9 November 2026
 
-Status: implemented locally; host verification and independent review passed.
-An owned receiver has received a fresh native motion event. Full installed-plugin
-and physical HomeKit acceptance remain separate gates in the
-[evidence ledger](../plans/event-driven-hsv-redesign.md).
+The original host tests and independent review passed. An owned receiver
+received a fresh native motion event. The [original evidence ledger](../plans/event-driven-hsv-redesign.md)
+records that checkpoint. For the current media backend see [ADR-008](008-external-ffmpeg.md).
+The [release guide](../RELEASE.md) covers installed-package and physical acceptance.
 This supersedes the motion polling decision in [ADR-002](002-motion-detection.md).
 
 ## Problem and evidence
@@ -31,14 +31,9 @@ records the actual JADX/DEX evidence and limitations. REA's Android operation wa
 unavailable because the caller-supplied JADX MCP JAR was not configured; no
 successful REA Android Evidence IDs are claimed.
 
-The beta integrates current main's secure live-view runtime, settings and verified
-native packaging before publication. Finite downloaded MP4 input is a closed mode
-of the same private codec worker; previous worker artifacts are rejected. The
-original stable-based component test results remain separately identified.
-
-The working Pi remains on 0.10.0. Source development and these documents do not
-install a candidate, restart Homebridge or authorize speculative camera/storage
-recovery commands. Operational tests need their own recorded scope and evidence.
+The original beta used a bundled codec worker and was developed while the
+test host ran 0.10.0. Its test results apply to that implementation. The 2.x
+plugin uses external FFmpeg. Operational tests need their own scope and evidence.
 
 ## Decision and canonical owners
 
@@ -54,7 +49,7 @@ flowchart LR
   Q --> C[Shared account command admission]
   C --> B[Official native-storage workflow]
   B --> F[Private completed video]
-  F --> W[Finite private-worker preparation]
+  F --> W[External FFmpeg prepares the completed clip]
   W --> R[Internal recording trigger]
   W --> H[Camera recording delegate]
   R --> K[Home hub]
@@ -72,9 +67,8 @@ local conversion callback into provider acquisition.
 | Exact preparation/status/result protocol and durable operation receipt | `NativeStorageOwner` |
 | Account-wide admission for storage, controls and manual Live View | Existing `BlinkApi` command queue and combined remote-operation ownership |
 | Scoped persistence and composition with discovered devices | `NativeRecordingRuntime`, using the existing owner-only JSON writer |
-| Finite local conversion and Home transport lifecycle | `native-recording-preparation.ts`, canonical private codec worker, `NativeRecordingDelegate` |
+| Finite local conversion and Home transport lifecycle | `native-recording-preparation.ts`, external FFmpeg, `NativeRecordingDelegate` |
 | Configured policy and HomeKit service assembly | `native-recording-config.ts`, platform and existing `MotionBase` |
-| Opt-in Early Notification setting management and saved originals | `NativeRecordingRuntime` and the existing queued `BlinkApi` settings workflow |
 
 These boundaries retain different necessary lifetimes: Google transport,
 recording demand, accepted provider operations and local Home delivery. They do
@@ -140,37 +134,6 @@ consumer delivery cannot be qualified. It would require explicit device access,
 reliable notification identity/time semantics and authenticated local delivery.
 No relay is installed, and no generic Blink SSE/webhook endpoint is claimed.
 
-## Optional Early Notification management
-
-In 1.1.0-beta.2, `earlyNotificationMode` replaces the negative Boolean UI with
-`on`, `off` and `unmanaged`. Camera, uniquely associated module, then global
-precedence applies; omitted overrides inherit. The canonical migration preserves
-old true as off and explicit false as unmanaged. This policy stays independent
-of motion exposure and HSV selection.
-
-Both force directions use APK61's positive device capability and the config's
-`early_notification_compatible` field. Reads and minimal control POSTs use the
-existing account queue and durable command owner. Before an actual change, save
-the original Boolean privately under the account/tier-scoped journal. Receipt
-version 2 supports both values and imports validated version 1 originals.
-Restoration uses a fresh expected-current check against the plugin-applied value,
-preserving manual changes. Reversing force direction first reconciles the old
-receipt. Stop preserves originals; both preference and recovery tasks drain before
-releasing the runtime lease. No settings request is added to the motion handler.
-
-Blink documents delayed notifications with Early Notification off, but the
-inspected APK and retained payloads do not prove whether notification
-`created_at` denotes recording start or completion. Native pushes carry no
-usable clip identity (`video` is zero in the retained samples). Keep `occurredAt`
-unchanged. Only observations after a confirmed off setting qualify for an
-opportunistic immediate attempt, which requires an exact provider-timestamp
-match. If none is available, defer until the ordinary configured initial-delay
-time and a catalog prepared at or after it, then use the existing fuzzy matcher
-and availability retries. An older early catalog stays exact-only. One early
-attempt cannot consume all missing-clip retries before that fallback. This is a
-conservative scheduling rule, not proof that notification receipt establishes
-successful camera-to-USB transfer.
-
 ## Validate observations and match actual catalog metadata
 
 Native USB notifications use `category=motion`, `event_type=cam2sm_motion` and
@@ -213,9 +176,9 @@ registration lifecycle and may require a child-bridge restart.
 ## Delayed jobs, fairness and bounded reuse
 
 Each distinct provider event receives its own scheduled job; repeated delivery of
-one event is deduplicated before acquisition. The ordinary defaults are a 60-second
-initial delay, five-second missing retry and ten retries after the first attempt.
-They are configurable plugin policies, not Blink timing guarantees.
+one event is deduplicated before acquisition. The defaults are a 60-second initial
+delay, five seconds between missing-clip retries and ten retries after the first
+attempt. The configured initial delay applies to each accepted event.
 
 Use a bounded ready FIFO. Select the first currently eligible job in queue order
 and persist it at the head before dispatch. A terminal missing result moves that
@@ -227,13 +190,28 @@ A local expiry never completes an accepted remote operation.
 
 Reuse an already completed scoped catalog for a positive match. A missing retry
 must respect the separate per-module catalog preparation cooldown, default
-60 seconds. Five-second eligibility is not permission to prepare a new manifest
-every five seconds. The cooldown is conservative policy, not a measured vendor
-rate limit. An explicit catalog or selected-clip POST refusal applies the same
-per-module deferral before another attempt, including a cached positive match.
+60 seconds. The 2.0.2 beta allows zero routine spacing. Even then, an
+explicit refusal or completed busy command defers further attempts for the
+module. See [queue timing and storage](../configuration.md#queue-timing-and-storage)
+for the independent retry delay, backoff, and operation lease.
 Clip deduplication uses account/module/clip/native-camera/capture
-identity independently of changing manifest IDs. Do not infer that nearby
-notifications share a clip without sufficient capture evidence.
+identity independently of changing manifest IDs. Compare the original timestamps
+within the configured tolerance in both directions. For an earlier clip, require
+a catalog started at or after the alert and a single pending candidate whose
+lead is at least the camera's `clip_length` from normal discovery. If unavailable,
+use the five-second minimum in [Blink's motion clip settings](https://support.blinkforhome.com/en_US/new-device-layout-settings).
+This is a conservative timing check. Early termination can shorten a recording,
+and a push carries no reliable USB clip ID.
+
+Count earlier candidates against the set of clips already indexed when the
+catalog arrived. Two alerts sharing a catalog see the same candidate history
+even if one downloads a clip before the other runs. Only the event that
+successfully indexed the download can claim that earlier clip. Remember a match while draining later clips in capture order. Multiple
+plausible earlier candidates remain ambiguous after downloading the first.
+Remember the newest capture time in that group for this alert. A later catalog
+can still supply a single qualifying recording captured after the group.
+Missing and ambiguous events retain the existing bounded retries. This adds
+no configuration requests or writes to Blink.
 
 Local pressure defers new optional work. Source files are bounded individually
 and in the owned cache; each camera has at most one prepared/active recording.
@@ -273,7 +251,6 @@ A refused status GET is never proof that the preceding POST was refused.
 | Selected clip | One empty POST, at most 30 total known-command status GETs, then one validated provider-returned file GET on success |
 | Ordinary accepted command | Its existing workflow, with a durable total status-read ceiling of 60; deadline expiry retains uncertainty without an indefinite local veto |
 | Known-command recovery | At most one remaining-budget GET per known pending command; no replacement POST, catalog/file retrieval or guessed `/done` |
-| Opt-in Early Notification reconciliation | Fresh supported-device config GET; only a needed change adds its owned settings POST/status workflow and readback. Default policy with no saved originals adds no settings requests. |
 | Local conversion, HAP callbacks and cache expiry | No new acquisition requests |
 
 Status success requires `complete=true` and numeric `status=0`; nonzero numeric
@@ -292,14 +269,11 @@ supported.
 
 ## Finite local media and Home privacy
 
-Validate and read the completed private file through its owned descriptor, then
-feed bounded MP4 bytes to the canonical packaged codec worker. Its finite mode
-uses a closed seekable memory input after END; it accepts no filename, provider
-URL or protocol-opening capability. H.264/AAC-LC output is validated as finite
-fMP4 with contiguous keyframe fragments and bounded output/deadlines. Protocol 4
-requires newly built, source-bound workers rather than previous artifacts.
-The development lock selects Homebridge 1.11.1 / HAP 0.14.0; the running Pi's
-newer Homebridge/Node environment is a separate runtime qualification.
+Validate the completed private MP4 and pass an open, read-only descriptor
+to external FFmpeg through the [guarded launcher](008-external-ffmpeg.md).
+The plugin checks the finite fragmented MP4 output before offering it to Home.
+The former bundled worker's protocol and qualification receipts apply only to
+that historical implementation.
 
 HAP's [0.14.0 recording delegate](https://github.com/homebridge/HAP-NodeJS/blob/v0.14.0/src/lib/controller/CameraController.ts#L200-L307)
 accepts initialization and media packets, not a URL/file-import command. Announce
@@ -314,8 +288,7 @@ through download, preparation, offer and stream. Revocation cancels local demand
 and media, fences late completion and prevents disabled-period replay. Keep any
 already accepted provider obligation for minimal safe reconciliation. Policy
 changes do not clear remote owners. Home recording privacy choices do not change
-Blink settings; explicit Early Notification management follows the separate
-opt-in policy above.
+Blink settings.
 
 Scoped state and receiver credentials use one serialized durable writer under an
 owned private directory with 0600 files. Composite state changes, including

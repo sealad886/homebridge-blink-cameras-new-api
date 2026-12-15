@@ -128,19 +128,13 @@
         value: value === undefined ? 'inherit' : value ? 'yes' : 'no',
         change: next => change(next === 'inherit' ? undefined : next === 'yes') });
     }
-    function earlyNotification(key, parent, { property, value, change, inherit }) {
-      return scalar(key, parent, { property: { ...property, type: 'string', enum: ['inherit', 'on', 'off', 'unmanaged'], enumNames: [inherit, 'Force on', 'Force off', 'Leave unchanged'], default: undefined },
-        value: value === undefined ? 'inherit' : value, change: next => change(next === 'inherit' ? undefined : next) });
-    }
     function unresolved(parent, key, objectKey) {
       const networks = key === 'excludedNetworks';
-      const modules = objectKey === 'syncModuleId';
       const entries = values(key).filter(value => networks
         ? !(inventory?.networks || []).some(network => value === String(network.id) || value === network.name)
-        : modules ? !(inventory?.syncModules || []).some(module => module.id === value[objectKey])
-          : resolveSelector(objectKey ? value[objectKey] : value, cameras()).length !== 1);
+        : resolveSelector(objectKey ? value[objectKey] : value, cameras()).length !== 1);
       if (!entries.length) return;
-      const details = el('details', undefined, 'blink-details'); details.append(el('summary', networks ? 'Unavailable saved Blink systems' : modules ? 'Unavailable saved Sync Module settings' : 'Unresolved saved camera selections'));
+      const details = el('details', undefined, 'blink-details'); details.append(el('summary', networks ? 'Unavailable saved Blink systems' : 'Unresolved saved camera selections'));
       details.append(el('p', 'These values are preserved. Missing or ambiguous selections are not silently removed.', 'blink-help'));
       entries.forEach(value => {
         const row = el('div', undefined, 'blink-unresolved'); row.append(el('span', String(objectKey ? value[objectKey] : value)));
@@ -157,14 +151,15 @@
       const button = el('button', inventory ? 'Refresh cameras' : 'Discover cameras', 'btn btn-sm btn-outline-secondary');
       button.type = 'button'; button.disabled = !accountReady || draft.state.accountAction; button.addEventListener('click', refreshInventory); row.append(button); parent.append(row);
     }
-    function overrideMatches(record, target, selector) { return selector === 'deviceIdentifier' ? match(record[selector], target) : record[selector] === target.id; }
-    function overrideRecord(key, target, selector = 'deviceIdentifier') { return values(key).find(item => overrideMatches(item, target, selector)); }
-    function changeOverride(key, target, field, value, selector = 'deviceIdentifier') {
-      const existing = overrideRecord(key, target, selector);
-      const next = values(key).filter(item => !overrideMatches(item, target, selector));
-      const record = { ...(existing || {}), [selector]: selector === 'deviceIdentifier' ? target.key : target.id };
+    function overrideRecord(key, camera) { return values(key).find(item => match(item.deviceIdentifier, camera)); }
+    function changeOverride(key, camera, field, value) {
+      const existing = overrideRecord(key, camera);
+      const next = values(key).slice();
+      const index = next.indexOf(existing);
+      const record = existing ? { ...existing } : { deviceIdentifier: camera.key };
       if (value === undefined || value === '') delete record[field]; else record[field] = value;
-      if (Object.keys(record).length > 1) next.push(record);
+      if (Object.keys(record).length > 1) next[index < 0 ? next.length : index] = record;
+      else if (index >= 0) next.splice(index, 1);
       write(key, next);
     }
     function renderCameras(parent) {
@@ -203,8 +198,6 @@
         change: value => changeOverride('deviceSettingOverrides', camera, 'homeKitSecureVideo', value) });
       scalar('deviceSettingOverrides', card, { property: definitions.inputQuality, value: setting?.inputQuality,
         change: value => changeOverride('deviceSettingOverrides', camera, 'inputQuality', value) });
-      earlyNotification('deviceSettingOverrides', card, { property: definitions.earlyNotificationMode, value: setting?.earlyNotificationMode, inherit: 'Inherit Sync Module or plugin setting',
-        change: value => changeOverride('deviceSettingOverrides', camera, 'earlyNotificationMode', value) });
       optionalBoolean('deviceSettingOverrides', card, { property: { title: 'Temperature in Home' }, value: setting?.exposeTemperature, yes: 'Show', no: 'Hide',
         change: value => changeOverride('deviceSettingOverrides', camera, 'exposeTemperature', value) });
       scalar('deviceSettingOverrides', card, { property: { ...definitions.motionTimeout, description: 'Leave blank to use the platform motion timeout.' }, value: setting?.motionTimeout,
@@ -216,8 +209,6 @@
       const checklist = el('ol', undefined, 'blink-checklist');
       ['Select cameras here, then Save and restart the Blink child bridge.', 'In Apple Home → camera Settings → Recording Options, check When Home and When Away separately. Choose Stream & Allow Recording for each mode you want; use Any Motion for the first test and review Record Audio.', 'Keep Blink armed, camera motion enabled and native Sync Module USB clips playable. A connected Apple home hub and eligible iCloud+ plan are required.'].forEach(text => checklist.append(el('li', text)));
       parent.append(checklist, el('p', 'Motion notifications schedule a clip check using the timing below. No continuous camera feed or idle storage preparation is started. Home receives each saved clip after it is downloaded and prepared, so its timeline time can differ from native capture time.', 'blink-help'));
-      scalar('earlyNotificationMode', parent, { property: { ...properties.earlyNotificationMode, default: 'unmanaged' },
-        value: draft.config.earlyNotificationMode, change: value => write('earlyNotificationMode', value) });
       inventoryTools(parent);
       if (inventory) {
         cameras().forEach(camera => {
@@ -263,7 +254,7 @@
       parent.append(timing);
     }
     function renderModules(parent) {
-      const details = el('details', undefined, 'blink-details'); details.append(el('summary', 'Sync Module settings and live-view feed limits'));
+      const details = el('details', undefined, 'blink-details'); details.append(el('summary', 'Sync Module live-view feed limits'));
       details.append(el('p', 'Limits use a module’s Blink-system association, not a proven physical video path. Each actual module defaults to its included associated camera count. Leave blank to use that default.', 'blink-help'));
       const modules = inventory?.syncModules || [];
       modules.forEach(module => {
@@ -271,9 +262,6 @@
         const ambiguous = cameras().some(camera => camera.moduleAssociation.state === 'ambiguous' && camera.moduleAssociation.candidateIds.includes(module.id));
         const row = el('div', undefined, 'blink-module'); row.append(el('h3', module.name || `Sync Module ${module.id}`));
         row.append(el('p', `Module ID ${module.id} · ${module.status} · ${ambiguous ? 'ambiguous system association' : `${associated.length} included cameras by system association`}`, 'blink-help'));
-        earlyNotification('syncModuleSettingOverrides', row, { property: properties.syncModuleSettingOverrides.items.properties.earlyNotificationMode,
-          value: overrideRecord('syncModuleSettingOverrides', module, 'syncModuleId')?.earlyNotificationMode, inherit: 'Inherit plugin setting',
-          change: value => changeOverride('syncModuleSettingOverrides', module, 'earlyNotificationMode', value, 'syncModuleId') });
         const current = values('syncModuleFeedLimits').find(item => item.syncModuleId === module.id);
         const input = scalar('syncModuleFeedLimits', row, { property: { ...properties.syncModuleFeedLimits.items.properties.maxFeeds, description: 'Blank uses the discovered camera count. Enter a positive whole number.' }, value: current?.maxFeeds,
           change: value => { const retained = values('syncModuleFeedLimits').filter(item => item.syncModuleId !== module.id); write('syncModuleFeedLimits', value === undefined ? retained : [...retained, { syncModuleId: module.id, maxFeeds: value }]); } });
@@ -290,7 +278,6 @@
         const remove = el('button', 'Remove override', 'btn btn-sm btn-outline-secondary'); remove.type = 'button'; remove.disabled = !accountReady || draft.state.accountAction;
         remove.addEventListener('click', () => { write('syncModuleFeedLimits', values('syncModuleFeedLimits').filter(value => value !== item)); render(); }); row.append(remove); details.append(row);
       });
-      unresolved(details, 'syncModuleSettingOverrides', 'syncModuleId');
       parent.append(details);
     }
     function render() {

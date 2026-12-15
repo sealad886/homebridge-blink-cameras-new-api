@@ -1,5 +1,12 @@
 # Packet-protection helper
 
+Homebridge installs a build for each supported target with the plugin. The
+plugin uses this executable in two modes. In its normal mode, it protects
+outgoing HomeKit live packets. With `--exec`, it starts the operator's FFmpeg
+for live or recorded media. The plugin owns sockets, push delivery, and Blink
+storage commands. See the [operator guide](../docs/streaming.md#what-the-included-helper-does)
+for requirements and troubleshooting.
+
 The GPL-3.0-or-later helper links only the pinned BSD-3-Clause libSRTP 2.8.1.
 It implements AES-CM-128/HMAC-SHA1-80 RTP and RTCP protection over private
 stdin/stdout pipes. No FFmpeg libraries, executable, codec source archives,

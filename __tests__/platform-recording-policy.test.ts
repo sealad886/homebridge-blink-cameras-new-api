@@ -203,17 +203,6 @@ describe('platform native recording and ordinary command ownership', () => {
     await expect(retryControl(platform).onSetHandler!(true)).resolves.toBeUndefined();
   }
 
-  it.each([
-    { disableEarlyNotification: true },
-    { earlyNotificationMode: 'off' as const, disableEarlyNotification: true },
-    { deviceSettingOverrides: [{ deviceIdentifier: 'camera:40', disableEarlyNotification: false }] },
-    { syncModuleSettingOverrides: [{ syncModuleId: '30', disableEarlyNotification: true }] },
-  ])('requires the one-time saved migration before starting with legacy keys: %j', config => {
-    expect(() => new BlinkCamerasPlatform(createLogger() as unknown as Logger,
-      { platform: 'BlinkCameras', ...config }, api as unknown as API)).toThrow('migrate-native-recording-config.cjs');
-    expect(createRuntime).not.toHaveBeenCalled();
-  });
-
   it('logs push and HSV handoffs by default with bounded safe camera context', async () => {
     const platform = await launch(emptyHomescreen());
     const log = (platform as unknown as { log: ReturnType<typeof createLogger> }).log;
@@ -296,30 +285,34 @@ describe('platform native recording and ordinary command ownership', () => {
     }
   });
 
-  it('binds raw model and unique module policy, replacing only when the effective camera choice changes', async () => {
+  it('keeps recording policy independent of saved notification fields and raw camera model changes', async () => {
     const homescreen = emptyHomescreen();
-    homescreen.cameras.push({ id: 40, network_id: 20, name: 'Entry', enabled: true, type: 'catalina' });
-    const setting = jest.spyOn(client, 'setDeviceEarlyNotification').mockResolvedValue({ supported: true, compatible: true, current: false, changed: false });
-    const deviceSettingOverrides: Array<{ deviceIdentifier: string; earlyNotificationMode?: 'on' | 'off' | 'unmanaged' }> = [
-      { deviceIdentifier: 'camera:40', earlyNotificationMode: 'unmanaged' },
-    ];
-    const platform = await launch(homescreen, { platform: 'BlinkCameras', earlyNotificationMode: 'unmanaged',
-      syncModuleSettingOverrides: [{ syncModuleId: '30', earlyNotificationMode: 'off' }], deviceSettingOverrides });
-    expect(createRuntime.mock.calls[0][0].devices[0]).toEqual(expect.objectContaining({ rawType: 'catalina',
-      settings: expect.objectContaining({ earlyNotificationMode: 'unmanaged' }) }));
-    expect(setting).not.toHaveBeenCalled();
-    delete platform.config.deviceSettingOverrides![0].earlyNotificationMode;
-    await refresh(platform, homescreen);
-    expect(createRuntime).toHaveBeenCalledTimes(2);
-    expect(createRuntime.mock.calls[1][0].devices[0].settings.earlyNotificationMode).toBe('off');
-    expect(setting).toHaveBeenCalledWith('camera', 20, 40, 'catalina', false, expect.any(Object));
-    // Removing the now-empty override keeps the same inherited ownership.
-    platform.config.deviceSettingOverrides!.length = 0; await refresh(platform, homescreen);
-    expect(createRuntime).toHaveBeenCalledTimes(2);
-    const changedModel = globalThis.structuredClone(homescreen); changedModel.cameras[0].type = 'unsupported-model';
+    homescreen.cameras.push({ id: 40, network_id: 20, name: 'Entry', enabled: true, type: 'catalina', clip_length: 60 });
+    const overrides = [{ deviceIdentifier: 'camera:40', earlyNotificationMode: 'unmanaged', disableEarlyNotification: false, homeKitSecureVideo: true }];
+    const config = { platform: 'BlinkCameras', earlyNotificationMode: 'unmanaged', disableEarlyNotification: true,
+      syncModuleSettingOverrides: [{ syncModuleId: '30', earlyNotificationMode: 'off' }], deviceSettingOverrides: overrides };
+    const original = globalThis.structuredClone(config);
+
+    const platform = await launch(homescreen, config);
+    expect(createRuntime.mock.calls[0][0].devices[0]).toEqual(expect.objectContaining({
+      settings: { exposeMotionDetected: false, homeKitSecureVideo: true },
+    }));
+    expect(config).toEqual(original);
+
+    const consumer = createRuntime.mock.calls[0][0].devices[0];
+    expect(consumer.clipLengthSeconds?.()).toBe(60);
+    overrides[0].earlyNotificationMode = 'off';
+    const changedModel = globalThis.structuredClone(homescreen);
+    changedModel.cameras[0].type = 'unsupported-model';
+    changedModel.cameras[0].clip_length = 30;
     await refresh(platform, changedModel);
-    expect(createRuntime).toHaveBeenCalledTimes(3);
-    expect(createRuntime.mock.calls[2][0].devices[0].rawType).toBe('unsupported-model');
+    expect(consumer.clipLengthSeconds?.()).toBe(30);
+    expect(createRuntime).toHaveBeenCalledTimes(1);
+
+    overrides[0].homeKitSecureVideo = false;
+    await refresh(platform, changedModel);
+    expect(createRuntime).toHaveBeenCalledTimes(2);
+    expect(createRuntime.mock.calls[1][0].devices[0].settings.homeKitSecureVideo).toBe(false);
   });
 
   it('retains the public receiver retry when it joins an ordinary in-flight status poll', async () => {
@@ -403,7 +396,7 @@ describe('platform native recording and ordinary command ownership', () => {
     homescreen.cameras.push({ id: 40, network_id: 20, name: 'Entry', enabled: true });
     const platform = await launch(homescreen);
     const original = await createRuntime.mock.results[0].value as NativeRecordingRuntime;
-    const renamed = structuredClone(homescreen); renamed.cameras[0].name = 'Entry renamed';
+    const renamed = globalThis.structuredClone(homescreen); renamed.cameras[0].name = 'Entry renamed';
     jest.mocked(client.getHomescreen).mockResolvedValue(renamed);
     const failedWrite = jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('Fixture shutdown disk failure'));
     try {
@@ -424,7 +417,7 @@ describe('platform native recording and ordinary command ownership', () => {
     const platform = await launch(homescreen);
     const original = await createRuntime.mock.results[0].value as NativeRecordingRuntime;
     const stop = jest.spyOn(original, 'stop').mockRejectedValue(new Error('Writer still active'));
-    const renamed = structuredClone(homescreen); renamed.cameras[0].name = 'Entry renamed';
+    const renamed = globalThis.structuredClone(homescreen); renamed.cameras[0].name = 'Entry renamed';
     jest.mocked(client.getHomescreen).mockResolvedValue(renamed);
     try {
       await expect(retryControl(platform).onSetHandler!(true)).rejects.toMatchObject({ hapStatus: -70402 });
@@ -440,7 +433,7 @@ describe('platform native recording and ordinary command ownership', () => {
     homescreen.cameras.push({ id: 40, network_id: 20, name: 'Entry', enabled: true });
     const platform = await launch(homescreen);
     const original = await createRuntime.mock.results[0].value as NativeRecordingRuntime;
-    const renamed = structuredClone(homescreen); renamed.cameras[0].name = 'Entry renamed';
+    const renamed = globalThis.structuredClone(homescreen); renamed.cameras[0].name = 'Entry renamed';
     let release!: () => void;
     source.stop.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
     jest.mocked(client.getHomescreen).mockResolvedValue(renamed);
