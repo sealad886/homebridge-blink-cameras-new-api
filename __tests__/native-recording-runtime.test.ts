@@ -1346,6 +1346,24 @@ describe('native recording runtime composition', () => {
     expect(f.events).not.toContain('job-exhausted');
   });
 
+  it.each([0, 503])('retries the same transiently failed cloud download (%i) without relisting', async status => {
+    const f = await setup({ mediaDeviceType: 'catalina', config: {
+      initialDelaySeconds: 0, retryIntervalSeconds: 2, maxRetries: 1 } });
+    const clip = { cameraId: 'camera:40', mediaId: '123', recordedAt: Date.now(), location: '/clip' };
+    f.client.listCloudRecordings.mockResolvedValue({ clips: [clip], incomplete: false });
+    f.client.downloadCloudRecording.mockRejectedValueOnce(new BlinkHttpError('temporary', status, '', '/clip', 'GET',
+      undefined, undefined, status ? 'http' : 'network'));
+    await f.push(f.notification('cloud', { event_type: 'cloud_motion' }));
+    await until(async () => f.events.includes('download-cloud-unavailable') && !(await f.state()).core?.operation);
+    await jest.advanceTimersByTimeAsync(1_999);
+    expect(f.client.downloadCloudRecording).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.events.includes('job-retrieved'));
+    expect(f.client.downloadCloudRecording.mock.calls.map(([, row]) => row)).toEqual([clip, clip]);
+    expect(f.client.listCloudRecordings).toHaveBeenCalledTimes(1);
+    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+  });
+
   it.each(['list', 'download'] as const)('respects account backoff on cloud %s throttling with zero spacing', async stage => {
     const f = await setup({ mediaDeviceType: 'catalina', config: {
       initialDelaySeconds: 0, catalogRefreshSeconds: 0, maxRetries: 1, retryIntervalSeconds: 1 } });

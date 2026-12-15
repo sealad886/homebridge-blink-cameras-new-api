@@ -88,6 +88,8 @@ export interface NativeRecordingRuntimeOptions {
 }
 
 const CLOUD = 'cloud';
+const transientCloudFailure = (error: unknown) => isBlinkTransportFailure(error)
+  || (error instanceof BlinkHttpError && error.status >= 500 && error.status < 600);
 const PUBLIC_EVENT_MAX_AGE_MS = 60_000;
 interface CloudCandidate {
   identity: string;
@@ -676,8 +678,7 @@ export class NativeRecordingRuntime {
           if (allowed() && error instanceof BlinkHttpError && error.status === 429) {
             return this.handleAcquisitionFailure(CLOUD, request.attempt, { status: 'failed', reason: 'refused', httpStatus: 429 });
           }
-          const retry = isBlinkTransportFailure(error) || (error instanceof BlinkHttpError && error.status >= 500);
-          return { status: allowed() && retry ? 'missing' : 'skipped' };
+          return { status: allowed() && transientCloudFailure(error) ? 'missing' : 'skipped' };
         }
       } else {
         if (!owner || !context) return { status: 'skipped' };
@@ -750,6 +751,7 @@ export class NativeRecordingRuntime {
         if (error instanceof BlinkHttpError && error.status === 429) {
           return this.handleAcquisitionFailure(CLOUD, request.attempt, { status: 'failed', reason: 'refused', httpStatus: 429 });
         }
+        if (transientCloudFailure(error) && request.attempt <= this.options.config.maxRetries) return { status: 'missing' };
         if (error instanceof BlinkHttpError && [401, 403].includes(error.status)) {
           cached.selections.delete(event.cameraId);
           return { status: 'skipped' };
