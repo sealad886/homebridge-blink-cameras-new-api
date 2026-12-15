@@ -44,19 +44,6 @@ export function validateDeviceConfigRecord(value: unknown, kind: BlinkCameraKind
   return config as Record<string, unknown>;
 }
 
-/** Exact CameraType values whose APK 61 capability classes enable earlyNotificationControl. */
-export function supportsEarlyNotificationControl(rawType: unknown): boolean {
-  return rawType === 'catalina' || rawType === 'catalina_indoor' || rawType === 'owl' || rawType === 'xt2';
-}
-
-export function validateEarlyNotificationState(value: unknown, kind: BlinkCameraKind): { current: boolean; compatible: boolean } {
-  const fields = validateDeviceConfigRecord(value, kind);
-  if (typeof fields.early_notification !== 'boolean' || typeof fields.early_notification_compatible !== 'boolean') {
-    throw new Error('Blink returned invalid Early Notification metadata.');
-  }
-  return { current: fields.early_notification, compatible: fields.early_notification_compatible };
-}
-
 /** Decode only the documented config owner, never traverse arbitrary provider data. */
 export function validateVideoQualityState(value: unknown, kind: BlinkCameraKind): BlinkVideoQualityState {
   const fields = validateDeviceConfigRecord(value, kind);

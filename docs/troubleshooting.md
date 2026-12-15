@@ -3,7 +3,7 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed: 23 November 2026.
+Last reviewed December 14, 2026.
 
 Start with the checks below. For safe collection/redaction use the
 [diagnostic specification](debug_logging_spec.md) and the
@@ -16,12 +16,24 @@ If startup authentication or device discovery fails, cached Blink accessories
 remain in HomeKit so rooms, names, and automations are preserved, but their
 services report a fault instead of appearing healthy.
 
-The stable **Blink Connection** contact sensor reports confirmed outages after
-three failed polling cycles. Its monitor remains active while the child bridge
-runs; an open contact and fault describe unavailable Blink connectivity. A
+During ordinary status polling, the **Blink Connection** contact sensor reports
+an outage after three consecutive failures. Startup or a manual retry can
+report a fault sooner. An open contact with a fault means Blink is unavailable. A
 separate **Retry Blink Connection** switch triggers recovery using stored sign-in
 state. Repeated requests join the same recovery attempt. Both accessories retain
 their identities after recovery; no re-pairing is needed.
+
+**If the router or Wi-Fi was offline**, first check the Homebridge host's
+connection. The 2.0.2 beta retries discovery after a startup network failure.
+During normal operation, a single `Blink polling degraded` warning marks the
+first failed status check. A successful check clears the count. Only a
+confirmed outage produces a recovery message. See [polling diagnostics](debug_logging_spec.md#status-polling-and-recovery)
+for the category and what it can tell you.
+
+**If motion stops**, check the push receiver separately. A successful status
+poll does not test push delivery. Look for `push-ready` and a fresh motion
+event. If the receiver stays faulted, try **Retry Blink Connection** once.
+Sign in again only when the plugin requests it.
 
 To receive Apple's supported connection alerts, open Home Settings, choose the
 sensor accessory type, select **Blink Connection**, and enable Activity
@@ -76,17 +88,29 @@ Allow Recording**. If the camera recorded before you set a specific motion filte
 or Activity Zone, switch to **Any Motion** and test a fresh event. Check
 **Status and Notifications** separately if saved clips play but alerts are missing.
 
-Compare one fresh event across the Blink app's playable **Local Storage** clip,
-the plugin logs and that camera's saved Home timeline. Record timestamps and
-camera names without publishing media or private identifiers. A completed Blink
-clip must exist before this plugin can offer it to Home.
+Use one fresh event and keep Live View closed during the test. Compare the
+same camera and time at each step. Keep camera names, clip IDs, and footage
+private when sharing results.
+
+| Last thing you can verify | What to check next |
+| --- | --- |
+| Motion alert, no playable Blink clip | Check arming, camera motion detection, and native USB Local Storage in Blink. A notification or a daily cloud backup cannot supply a missing motion clip. |
+| Clip plays in Blink | Find the motion event and `catalog-requested` or a reused catalog in the plugin log. Check the camera, timestamps, and permissions below. |
+| `downloaded` | The source reached Homebridge. Check preparation and FFmpeg diagnostics. |
+| `offered` | The plugin has media ready. Check for a Home hub request, transfer, and acknowledgement. |
+| Transfer acknowledged | Open the saved event in Home and let playback advance to verify retention. Look near the delivery time as well as the capture time. |
+
+Starting with 2.0.2-beta.2, the plugin can stop checking after downloading
+one qualifying earlier clip. Missing or ambiguous matches can still retry. Repeated catalog requests
+alone cannot establish why a camera did not save a clip. Keep the normal
+catalog interval while investigating.
 
 - `motion-suppressed-home-policy-inactive` means the camera's effective Home
   recording policy is unavailable or inactive. Check its Home recording mode,
   camera availability and connected home hub; the message alone does not identify
   which setting or readiness condition blocked it.
-- In `2.0.1-alpha.0`, when `catalog-no-eligible-clip` accompanies
-  `acquisition-missing`, the newly fetched catalog yielded no eligible row.
+- When `catalog-no-eligible-clip` accompanies
+  `acquisition-missing`, the catalog yielded no eligible row.
   `catalog-rows=0` means the response
   was empty. Otherwise, each row contributes to its first exclusion count for
   network, camera name, metadata, event time, or prior consumption. This message
@@ -94,8 +118,9 @@ clip must exist before this plugin can offer it to Home.
   camera label and catalog values. An empty response alone cannot establish
   whether Blink recorded the event.
 - Compare the clip timestamp with the motion event before changing
-  `matchToleranceSeconds`. The default 15-second bound excludes candidates
-  farther from the event. Verify several isolated events and adjacent recordings
+  `matchToleranceSeconds`. The default 15-second window limits what counts
+  as a match for this alert. An older eligible clip may still download during
+  [catch-up](configuration.md#clip-matching-and-scheduling). Verify several isolated events and adjacent recordings
   before choosing the smallest measured tolerance, and check all enabled
   cameras. Changing the initial lookup delay leaves timestamp matching unchanged.
 - A Home recording request can be rejected while no prepared clip exists. Check
@@ -139,8 +164,10 @@ identify their cause.
 Check the external FFmpeg installation, service PATH or configured `ffmpegPath`,
 and negotiated codec in bounded startup receipts. Install FFmpeg 6.1+ with the
 required capabilities if the setup check reports it missing or incomplete.
-The separate packaged protection helper still requires verified package bytes;
-an external FFmpeg path cannot replace a missing or modified protection helper.
+If the error names the [native helper](streaming.md#what-the-included-helper-does),
+check the OS and CPU architecture. On a supported host, reinstall the published
+plugin version through Homebridge and restart its child bridge. Changing
+`ffmpegPath` cannot restore a missing or modified helper.
 See [media requirements](streaming.md#packaged-codec-requirements)
 and the [upgrade migration](streaming.md#upgrade-configuration). AAC-ELD is no longer
 offered; Home receives the supported codec update through normal HAP metadata.
@@ -213,8 +240,7 @@ node --version
 
 For stable 0.10.0, follow the [combined one-time upgrade](native-recording-config-migration.md#upgrade-from-0100).
 It handles retired media options and motion settings in one guarded replacement.
-Early Notification and legacy HSV mappings apply separately to intermediate beta
-users. Both migration script names now default to preview; an explicit `--apply`
+Intermediate beta users should also apply the legacy recording mappings. Both migration script names now default to preview; an explicit `--apply`
 is required to replace the file with a private backup. Do not assume the old
 secure-media command still writes when given only a path. Installation does not
 run the migration, even with an installer storage path. Windows uses the guide’s manual conversion.

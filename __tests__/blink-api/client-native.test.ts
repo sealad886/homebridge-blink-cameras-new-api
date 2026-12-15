@@ -33,7 +33,8 @@ const live = (overrides: Partial<BlinkLiveViewOwnership> = {}): BlinkLiveViewOwn
   phase: 'active', commandId: 707, retirementAcknowledged: false, expiresAt: Date.now() + 120_000, ...overrides,
 });
 
-function fixture(restoredLive?: BlinkLiveViewOwnership, restoredCommand?: BlinkStateCommandOwnership) {
+function fixture(restoredLive?: BlinkLiveViewOwnership, restoredCommand?: BlinkStateCommandOwnership,
+  restoredState: BlinkRemoteOperationOwnership = { liveView: restoredLive, stateCommand: restoredCommand }) {
   const messages: unknown[][] = [];
   const log = (...args: unknown[]) => { messages.push(args); };
   const api = new BlinkApi({ email: '', password: '', hardwareId: 'owned-plugin', tier: 'u001', sharedTier: 'e001',
@@ -50,7 +51,7 @@ function fixture(restoredLive?: BlinkLiveViewOwnership, restoredCommand?: BlinkS
     savedRemote.push(copy(state));
     savedLive.push(state.liveView ? copy(state.liveView) : undefined);
   });
-  const release = api.configureRemoteOperationOwnership({ restoredState: { liveView: restoredLive, stateCommand: restoredCommand }, saveState: saveLive });
+  const release = api.configureRemoteOperationOwnership({ restoredState, saveState: saveLive });
   return { api, auth: internals.auth, messages, savedLive, savedRemote, saveLive, release };
 }
 
@@ -300,14 +301,14 @@ describe('owned native storage SDK', () => {
     expect(f.api.getRemoteOperationState().persistenceFailed).toBe(true);
   });
 
-  it('does not apply Early Notification after authentication changes the captured account', async () => {
+  it('does not apply video quality after authentication changes the captured account', async () => {
     const f = fixture();
     let release!: () => void;
     const authentication = new Promise<void>(resolve => { release = resolve; });
     const token = f.auth.ensureValidToken as jest.Mock;
     token.mockResolvedValueOnce(undefined).mockReturnValueOnce(authentication);
-    (fetch as jest.Mock).mockResolvedValueOnce(json({ camera: [{ early_notification: true, early_notification_compatible: true }] }));
-    const setting = f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false);
+    (fetch as jest.Mock).mockResolvedValueOnce(json({ camera: [{ video_quality: 'standard', video_quality_support: ['standard', 'best'] }] }));
+    const setting = f.api.setDeviceVideoQuality('camera', 20, 40, 'best');
     const failure = expect(setting).rejects.toMatchObject({ reason: 'ownership-unavailable' });
     while (token.mock.calls.length < 2) await new Promise(resolve => setImmediate(resolve));
     (f.auth.getAccountId as jest.Mock).mockReturnValue(11);
@@ -322,7 +323,7 @@ describe('owned native storage SDK', () => {
     const owner: BlinkStateCommandOwnership = { reservationId: 'pending-command', accountId: 10, networkId: 20,
       deviceId: 40, kind, phase: 'unresolved', commandId: 101, statusReads: 1, expiresAt: Date.now() + 120_000 };
     const f = fixture(undefined, owner);
-    await expect(f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false)).rejects.toMatchObject({
+    await expect(f.api.setDeviceVideoQuality('camera', 20, 40, 'best')).rejects.toMatchObject({
       dispatched: false, reason: kind === 'early-notification' ? 'ownership-unavailable' : 'state-command-pending',
     });
     expect(fetch).not.toHaveBeenCalled();
@@ -334,7 +335,7 @@ describe('owned native storage SDK', () => {
       kind: 'arm', phase: 'unresolved', commandId: 101, statusReads: 1, expiresAt: Date.now() + 120_000 };
     const f = fixture(undefined, owner);
     (f.auth.getAccountId as jest.Mock).mockReturnValue(11);
-    await expect(f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false))
+    await expect(f.api.setDeviceVideoQuality('camera', 20, 40, 'best'))
       .rejects.toMatchObject({ dispatched: false, reason: 'ownership-unavailable' });
     expect(fetch).not.toHaveBeenCalled();
     expect(f.api.getRemoteOperationState().stateCommand).toEqual(owner);
@@ -342,7 +343,7 @@ describe('owned native storage SDK', () => {
 
   it.each(['stable', 'account', 'writer'] as const)('fences a terminal initial config GET503 under %s authority without a preference POST', async authority => {
     jest.useFakeTimers();
-    const f = fixture(), beforeChange = jest.fn();
+    const f = fixture();
     let reads = 0;
     (fetch as jest.Mock).mockImplementation(async () => {
       if (++reads === 3) {
@@ -354,8 +355,7 @@ describe('owned native storage SDK', () => {
       }
       return json({}, 503);
     });
-    const operation = f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false,
-      { deadline: Date.now() + 10_000, beforeChange }).catch(error => error);
+    const operation = f.api.setDeviceVideoQuality('camera', 20, 40, 'best', { deadline: Date.now() + 10_000 }).catch(error => error);
     await jest.advanceTimersByTimeAsync(1600);
     const failure = await operation;
     if (authority === 'stable') {
@@ -366,7 +366,6 @@ describe('owned native storage SDK', () => {
       expect(failure).toMatchObject({ cause: { reason: 'ownership-unavailable' } });
       expect(failure.dispatched).toBeUndefined();
     }
-    expect(beforeChange).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(3);
     expect((fetch as jest.Mock).mock.calls.every(([, request]) => request.method === 'GET')).toBe(true);
     expect(f.api.getRemoteOperationState().stateCommand).toBeUndefined();
@@ -382,10 +381,10 @@ describe('owned native storage SDK', () => {
     const holding = new Promise<void>(resolve => { entered = resolve; });
     (fetch as jest.Mock).mockImplementation(async (url: string, request: RequestInit) => {
       if (url.endsWith('/config') && request.method === 'GET') {
-        if (++reads === 1) return json({ camera: [{ early_notification: true, early_notification_compatible: true }] });
+        if (++reads === 1) return json({ camera: [{ video_quality: 'standard', video_quality_support: ['standard', 'best'] }] });
         if (stage === 'success-response') {
           entered(); await held;
-          return json({ camera: [{ early_notification: false, early_notification_compatible: true }] });
+          return json({ camera: [{ video_quality: 'best', video_quality_support: ['standard', 'best'] }] });
         }
         const response = json({}, 503);
         jest.spyOn(response.body!, 'cancel').mockImplementation(async () => { entered(); await held; });
@@ -395,8 +394,7 @@ describe('owned native storage SDK', () => {
       if (request.method === 'POST') return json({ id: 991 });
       return json({ complete: true, status: 0 });
     });
-    const operation = f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false,
-      { deadline: Date.now() + 500, signal: controller.signal }).catch(error => error).finally(() => { settled = true; });
+    const operation = f.api.setDeviceVideoQuality('camera', 20, 40, 'best', { deadline: Date.now() + 500, signal: controller.signal }).catch(error => error).finally(() => { settled = true; });
     try {
       await holding;
       if (limit === 'cancel') controller.abort(new Error('Operator cancelled'));
@@ -413,27 +411,28 @@ describe('owned native storage SDK', () => {
     } finally { release(); await operation; await jest.advanceTimersByTimeAsync(0); }
   });
 
-  it.each(['early-notification', 'liveview'] as const)('rejects a superseded %s generation before allocating ownership', async kind => {
+  it.each(['quality', 'liveview'] as const)('rejects a superseded %s generation before allocating ownership', async kind => {
     jest.useFakeTimers();
     const f = fixture(); await f.release();
     let releaseOld!: () => void, releaseStatus!: (value: Response) => void;
     const oldGate = new Promise<void>(resolve => { releaseOld = resolve; });
-    const beforeChange = jest.fn(async () => oldGate);
     if (kind === 'liveview') {
       (f.auth.getAccountId as jest.Mock).mockReturnValue(null);
       jest.spyOn(f.api, 'login').mockImplementationOnce(async () => oldGate);
     }
     (fetch as jest.Mock).mockImplementation(async (url: string, request: RequestInit) => {
-      if (url.endsWith('/config') && request.method === 'GET') return json({ camera: [{ early_notification: true, early_notification_compatible: true }] });
+      if (url.endsWith('/config') && request.method === 'GET') {
+        await oldGate;
+        return json({ camera: [{ video_quality: 'standard', video_quality_support: ['standard', 'best'] }] });
+      }
       if (request.method === 'POST') return json({ id: url.endsWith('/config') ? 994 : 991 });
       if (url.endsWith('/commands/991')) return new Promise<Response>(resolve => { releaseStatus = resolve; });
       return json({ complete: true, status: 0 });
     });
-    const old = (kind === 'early-notification'
-      ? f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false, { beforeChange })
+    const old = (kind === 'quality'
+      ? f.api.setDeviceVideoQuality('camera', 20, 40, 'best')
       : f.api.startCameraLiveview(20, 40)).catch(error => error);
     await jest.advanceTimersByTimeAsync(0);
-    if (kind === 'early-notification') expect(beforeChange).toHaveBeenCalledTimes(1);
     (f.auth.getAccountId as jest.Mock).mockReturnValue(10);
     f.api.configureRemoteOperationOwnership({ saveState: jest.fn().mockResolvedValue(undefined) });
     const arm = f.api.armNetwork(20);
@@ -590,7 +589,7 @@ describe('owned native storage SDK', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(['liveview-save', 'early-readback', 'quality-readback', 'thumbnail-readback', 'native-callback', 'read-only'] as const)
+  it.each(['liveview-save', 'quality-readback', 'thumbnail-readback', 'native-callback', 'read-only'] as const)
   ('rejects late account rotation at the shared completion boundary for %s', async action => {
     const f = fixture();
     let reads = 0;
@@ -603,8 +602,7 @@ describe('owned native storage SDK', () => {
       if (url.endsWith('/config')) {
         reads++;
         if (reads === 2 || action === 'read-only') rotate();
-        return json({ camera: [{ early_notification: reads === 1, early_notification_compatible: true,
-          video_quality: reads === 1 ? 'standard' : 'best', video_quality_support: ['standard', 'best'] }] });
+        return json({ camera: [{ video_quality: reads === 1 ? 'standard' : 'best', video_quality_support: ['standard', 'best'] }] });
       }
       if (url.endsWith('/homescreen')) {
         rotate();
@@ -614,11 +612,11 @@ describe('owned native storage SDK', () => {
       return json({ complete: true, status: 0 });
     });
     const operation = action === 'liveview-save' ? f.api.startCameraLiveview(20, 40)
-      : action === 'early-readback' ? f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false)
-        : action === 'quality-readback' ? f.api.setDeviceVideoQuality('camera', 20, 40, 'best')
-          : action === 'thumbnail-readback' ? f.api.requestCameraThumbnail(20, 40)
-            : action === 'read-only' ? f.api.getDeviceEarlyNotification('camera', 20, 40, 'catalina')
-              : f.api.withNativeStorageAdmission('event', async () => { rotate(); return 'old-account-result'; }, {}, scope);
+      : action === 'quality-readback' ? f.api.setDeviceVideoQuality('camera', 20, 40, 'best')
+        : action === 'thumbnail-readback' ? f.api.requestCameraThumbnail(20, 40)
+          : action === 'read-only' ? f.api.withNativeStorageAdmission('event',
+            () => f.api.getDeviceVideoQuality('camera', 20, 40), {}, scope)
+            : f.api.withNativeStorageAdmission('event', async () => { rotate(); return 'old-account-result'; }, {}, scope);
     const failure = await operation.catch(error => error);
     expect(failure).toBeInstanceOf(Error);
     expect(failure).toMatchObject({ cause: { reason: 'ownership-unavailable' } });
@@ -638,9 +636,9 @@ describe('owned native storage SDK', () => {
     });
     (fetch as jest.Mock).mockImplementationOnce(async () => {
       if (phase === 'response') (f.auth.getAccountId as jest.Mock).mockReturnValue(11);
-      return json({ camera: [{ early_notification: true, early_notification_compatible: true }] });
+      return json({ camera: [{ video_quality: 'standard', video_quality_support: ['standard', 'best'] }] });
     });
-    const operation = f.api.getDeviceEarlyNotification('camera', 20, 40, 'catalina');
+    const operation = f.api.setDeviceVideoQuality('camera', 20, 40, 'standard');
     if (phase === 'authentication') {
       await expect(operation).rejects.toMatchObject({ dispatched: false, reason: 'ownership-unavailable' });
       expect(fetch).not.toHaveBeenCalled();
@@ -650,7 +648,7 @@ describe('owned native storage SDK', () => {
       expect((failure as Error & { dispatched?: boolean }).dispatched).toBeUndefined();
       expect(fetch).toHaveBeenCalledTimes(1);
     } else {
-      await expect(operation).resolves.toMatchObject({ current: true });
+      await expect(operation).resolves.toMatchObject({ quality: 'standard' });
       expect(fetch).toHaveBeenCalledTimes(1);
     }
     expect(login).toHaveBeenCalledTimes(1);
@@ -1147,12 +1145,14 @@ describe('owned native storage SDK', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('reconciles a known ordinary command within its finite lease without replaying its POST', async () => {
-    const owner: BlinkStateCommandOwnership = { reservationId: 'accepted-arm', accountId: 10, networkId: 20,
-      kind: 'arm', phase: 'unresolved', commandId: 101, statusReads: 1, expiresAt: Date.now() + 120_000 };
+  it.each(['arm', 'early-notification'] as const)
+  ('reconciles a known %s command within its finite lease without replaying its POST', async kind => {
+    const owner: BlinkStateCommandOwnership = { reservationId: 'accepted-command', accountId: 10, networkId: 20,
+      kind, phase: 'unresolved', commandId: 101, statusReads: 1, expiresAt: Date.now() + 120_000 };
     const f = fixture(undefined, owner);
     await expect(f.api.withNativeStorageAdmission('event', async () => undefined, {}, scope))
-      .rejects.toMatchObject({ dispatched: false, reason: 'state-command-pending' });
+      .rejects.toMatchObject({ dispatched: false,
+        reason: kind === 'early-notification' ? 'ownership-unavailable' : 'state-command-pending' });
     (fetch as jest.Mock).mockResolvedValueOnce(json({ complete: true, status: 'complete' }))
       .mockResolvedValueOnce(json({ complete: true, status: 7 }));
     await expect(f.api.reconcileKnownStateCommand()).resolves.toEqual({ commandId: 101, confirmed: false });
@@ -1161,6 +1161,25 @@ describe('owned native storage SDK', () => {
     expect(f.api.getRemoteOperationState().stateCommand).toBeUndefined();
     await expect(f.api.withNativeStorageAdmission('event', async () => 'admitted', {}, scope)).resolves.toBe('admitted');
     expect((fetch as jest.Mock).mock.calls.map(([, request]) => request.method)).toEqual(['GET', 'GET']);
+  });
+
+  it('expires a legacy Early Notification command without an ID and keeps accepting its archived evidence', async () => {
+    jest.useFakeTimers();
+    const owner: BlinkStateCommandOwnership = { reservationId: 'legacy-preference', accountId: 10, networkId: 20,
+      deviceId: 40, kind: 'early-notification', phase: 'unresolved', statusReads: 0, expiresAt: Date.now() + 1_000 };
+    const f = fixture(undefined, owner);
+    await expect(f.api.reconcileKnownStateCommand()).resolves.toEqual({ commandId: undefined, confirmed: false });
+    expect(fetch).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1_001);
+    await expect(f.api.reconcileKnownStateCommand()).resolves.toEqual({ confirmed: true });
+    await f.release();
+    const saved = f.savedRemote.at(-1)!;
+    expect(saved.stateCommand).toBeUndefined();
+    expect(saved.abandoned).toEqual([expect.objectContaining({ kind: 'early-notification', reason: 'lease-expired' })]);
+    const restarted = fixture(undefined, undefined, saved);
+    expect(restarted.api.getRemoteOperationState().abandoned).toEqual(saved.abandoned);
+    await expect(restarted.api.withNativeStorageAdmission('event', async () => 'admitted', {}, scope)).resolves.toBe('admitted');
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([408, 500])('preserves a lost ordinary acknowledgement and never repeats its POST at HTTP %s', async status => {
@@ -1231,7 +1250,7 @@ describe('owned native storage SDK', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it.each((['early-notification', 'quality', 'thumbnail'] as const).flatMap(kind =>
+  it.each((['quality', 'thumbnail'] as const).flatMap(kind =>
     (['authentication', 'connection'] as const).map(failure => [kind, failure] as const)))
   ('does not report an accepted %s as unsent when its final read fails during %s', async (kind, failure) => {
     const f = fixture();
@@ -1245,13 +1264,10 @@ describe('owned native storage SDK', () => {
         return json({ complete: true, status: 0 });
       }
       if (completed) throw new TypeError('fetch failed', { cause: { code: 'UND_ERR_CONNECT_TIMEOUT' } });
-      return json({ camera: [{ early_notification: true, early_notification_compatible: true,
-        video_quality: 'standard', video_quality_support: ['standard', 'best'] }] });
+      return json({ camera: [{ video_quality: 'standard', video_quality_support: ['standard', 'best'] }] });
     });
-    const command = kind === 'early-notification'
-      ? f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false)
-      : kind === 'quality' ? f.api.setDeviceVideoQuality('camera', 20, 40, 'best')
-        : f.api.requestCameraThumbnail(20, 40);
+    const command = kind === 'quality' ? f.api.setDeviceVideoQuality('camera', 20, 40, 'best')
+      : f.api.requestCameraThumbnail(20, 40);
     await expect(command).rejects.toMatchObject({ dispatched: true, cause: failure === 'authentication'
       ? authenticationFailure : { failure: 'network', dispatched: false } });
     expect(completed).toBe(true);
@@ -1263,14 +1279,12 @@ describe('owned native storage SDK', () => {
       : kind === 'thumbnail' ? '/homescreen' : '/config');
   });
 
-  it.each(['early-notification', 'quality', 'thumbnail'] as const)
+  it.each(['quality', 'thumbnail'] as const)
   ('keeps no-send proof when %s authentication fails before its mutation', async kind => {
     const f = fixture();
     (f.auth.ensureValidToken as jest.Mock).mockRejectedValueOnce(new Error('fixture authentication unavailable'));
-    const command = kind === 'early-notification'
-      ? f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false)
-      : kind === 'quality' ? f.api.setDeviceVideoQuality('camera', 20, 40, 'best')
-        : f.api.requestCameraThumbnail(20, 40);
+    const command = kind === 'quality' ? f.api.setDeviceVideoQuality('camera', 20, 40, 'best')
+      : f.api.requestCameraThumbnail(20, 40);
     await expect(command).rejects.toMatchObject({ dispatched: false });
     expect(fetch).not.toHaveBeenCalled();
     expect(f.api.getRemoteOperationState().stateCommand).toBeUndefined();
@@ -1307,15 +1321,14 @@ describe('owned native storage SDK', () => {
     await expect(capture).resolves.toMatchObject({ captureOutcome: 'completed', thumbnail: '/fresh.jpg' });
   });
 
-  it('keeps dispatch proof for a busy Early Notification command without using refusal readback', async () => {
-    const f = fixture(), beforeChange = jest.fn(async () => undefined);
-    (fetch as jest.Mock).mockResolvedValueOnce(json({ camera: [{ early_notification: true, early_notification_compatible: true }] }))
+  it('keeps dispatch proof for a busy video quality command without using refusal readback', async () => {
+    const f = fixture();
+    (fetch as jest.Mock).mockResolvedValueOnce(json({ camera: [{ video_quality: 'standard', video_quality_support: ['standard', 'best'] }] }))
       .mockResolvedValueOnce(json({ id: 101 }))
       .mockResolvedValueOnce(json({ complete: true, status: 1, status_code: 307 }))
-      .mockResolvedValueOnce(json({ camera: [{ early_notification: false, early_notification_compatible: true }] }));
-    await expect(f.api.setDeviceEarlyNotification('camera', 20, 40, 'catalina', false, { beforeChange }))
+      .mockResolvedValueOnce(json({ camera: [{ video_quality: 'best', video_quality_support: ['standard', 'best'] }] }));
+    await expect(f.api.setDeviceVideoQuality('camera', 20, 40, 'best'))
       .rejects.toMatchObject({ name: 'BlinkCommandBusyError', dispatched: true });
-    expect(beforeChange).toHaveBeenCalledWith(true);
     expect(fetch).toHaveBeenCalledTimes(3);
     expect(f.api.getRemoteOperationState().stateCommand).toBeUndefined();
   });

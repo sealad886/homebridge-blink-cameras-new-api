@@ -9,7 +9,7 @@
     <ol>
       <li>Close this plugin settings window. Open the Homebridge menu and choose <strong>JSON Config</strong>.</li>
       <li>In <code>platforms</code>, find the object with <code>"platform": "BlinkCameras"</code>. Repair the indicated path inside that object. Keep existing entries and unrelated fields.</li>
-      <li>Save in JSON Config, then reopen this plugin’s settings. If a legacy setting is indicated, complete the one-time configuration migration before reopening.</li>
+      <li>Save in JSON Config, then reopen this plugin’s settings.</li>
     </ol>
     <p>Your saved configuration has not been changed by this editor.</p>
   </section>
@@ -184,9 +184,7 @@
   function showSettingsRepair(problem) {
     document.getElementById('settingsRepairField').textContent = `${problem.path || 'BlinkCameras'}: ${problem.message}`;
     let guidance = 'Correct the indicated saved value in the Homebridge JSON Config editor.';
-    if (problem.path.endsWith('/earlyNotificationMode')) guidance = 'Early Notification must be exactly "on", "off", or "unmanaged", using lowercase text.';
-    else if (problem.path.endsWith('/disableEarlyNotification')) guidance = 'This retired setting requires the one-time configuration migration. On POSIX, run node scripts/migrate-native-recording-config.cjs with the explicit config.json path to preview, then repeat with --apply; it creates a private backup. On Windows, back up config.json and use Homebridge JSON Config: at each affected global, Sync Module or camera scope, convert boolean true to earlyNotificationMode: "off" and false to "unmanaged", preserve an existing valid canonical choice, then remove disableEarlyNotification. Repair malformed values before converting.';
-    else if (/^\/(deviceSettingOverrides|syncModuleSettingOverrides)(\/\d+)?$/.test(problem.path)) guidance = 'Override lists must be JSON arrays of objects. Keep existing entries and repair their structure; each camera entry uses deviceIdentifier and each Sync Module entry uses syncModuleId.';
+    if (/^\/deviceSettingOverrides(\/\d+)?$/.test(problem.path)) guidance = 'Camera overrides must be a JSON array of objects. Keep existing entries and repair their structure. Each camera entry uses deviceIdentifier.';
     document.getElementById('settingsRepairGuidance').textContent = guidance;
     document.getElementById('settingsRepair').hidden = false;
   }
@@ -278,7 +276,7 @@
     const existing = pluginConfig.find(block => block.platform === 'BlinkCameras') || { platform: 'BlinkCameras', name: 'Blink' };
     const validation = await window.BlinkSettings.deadline(homebridge.request('/settings/validate', { revision: 0, config: existing }));
     if (!validation || !Array.isArray(validation.errors)) throw new Error('Invalid validation response.');
-    const repair = validation.errors.find(error => error.code === 'migration_required' || error.code === 'early_notification');
+    const repair = validation.errors.find(error => error.code === 'type' && /^\/deviceSettingOverrides(\/\d+)?$/.test(error.path));
     if (repair) throw Object.assign(new Error('Saved Blink settings need repair.'), { error: { ...repair, category: 'invalid_request' } });
     settings = window.BlinkSettingsUI.mount(homebridge, schema, pluginConfig);
     homebridge.hideSchemaForm();

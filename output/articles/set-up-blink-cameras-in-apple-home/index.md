@@ -7,20 +7,21 @@
 Connect Blink to Apple Home, verify live viewing, and test a native recording
 in the camera's saved timeline.
 
-**Source edition:** [`2.0.1-alpha.0`](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1-alpha.0) (prerelease) · **Last reviewed:** 23 November 2026
+**Last reviewed** 14 December 2026
 
-`2.0.0` is the stable release. Select `2.0.1-alpha.0` explicitly if you want to
-test its recording recovery and diagnostic improvements. The screenshots show
-the plugin's settings with synthetic camera data.
+For a new setup, use the stable release, `2.0.1`. The `2.0.2-beta.3` prerelease
+updates the guides and has the same plugin behavior as `2.0.2-beta.2`.
+See the [changelog](../../../CHANGELOG.md) for version-specific changes.
+The screenshots use synthetic camera data.
 
-> **Before you begin:** HomeKit recording is off by default. It imports completed
-> native Blink USB clips after download and preparation. A motion notification or
-> transport acknowledgement does not establish saved Home playback. Two-way talk
-> and automatic Blink doorbell ring delivery remain unavailable.
+HomeKit recording is off by default. It offers completed native Blink USB
+clips to Apple Home after download and preparation. Open and play the saved
+event in Home to confirm recording. Two-way talk and automatic Blink doorbell
+ring delivery remain unavailable.
 
 ## 1. Check your installation
 
-You need:
+Have these ready before you start.
 
 - **Homebridge 1.11.1 or later**, with access to its web UI.
 - **Node.js 20.3 or later within 20.x, or Node.js 22, 24 or 26**, including the
@@ -28,7 +29,8 @@ You need:
 - A Blink account and desktop browser for hosted sign-in.
 - For live video/audio and recording, separately installed **FFmpeg 6.1 or later**
   with the [required capabilities](../../../docs/streaming.md#packaged-codec-requirements),
-  plus the package's matching libSRTP-only protection and launch helper for your host.
+  and a supported host for the protection and launch helper included with the
+  plugin package.
 - For recording, working native Blink **Local Storage** clips, a compatible Home
   hub and an eligible iCloud+ plan for your camera count.
 
@@ -38,22 +40,18 @@ Restart Homebridge and open settings. See [installation](../../../README.md#inst
 for command-line and prerelease selection.
 
 **Upgrading?** Read the [one-time migration guide](../../../docs/native-recording-config-migration.md)
-first. It covers stable 0.10.0, intermediate betas, backups and Windows conversion.
-Installation does not change Homebridge configuration automatically. For legacy
-settings on macOS or Linux (POSIX hosts), preview the converter against the
-explicit active `config.json` path, review the result, and use `--apply` only when
-ready. On Windows, follow the guide's [manual conversion mapping](../../../docs/native-recording-config-migration.md#windows-manual-conversion).
-The guide explains backup and permission handling. New setup needs no legacy conversion.
+first if you are moving from 0.10.0 or an intermediate beta with legacy settings.
+It covers previewing the converter, applying the changes, handling backups,
+and converting settings manually on Windows.
 
 Install FFmpeg on the Homebridge host before testing video. By default the
 plugin finds `ffmpeg` through the Homebridge service's PATH. If necessary, set
 **Advanced & troubleshooting → Media tools and tuning → FFmpeg executable**
-to its absolute path. A desktop terminal may use a different PATH; see the
-[media setup guide](../../../docs/streaming.md#packaged-codec-requirements).
+to its absolute path. A desktop terminal may use a different PATH.
 
 ## 2. Connect your Blink account
 
-Keep the Homebridge settings tab open:
+Keep the Homebridge settings tab open while you sign in.
 
 1. Choose **Sign in securely with Blink**. If the new tab is blocked, use
    **Open Blink Sign-In**.
@@ -70,7 +68,7 @@ Keep the Homebridge settings tab open:
 6. Wait for stored-token connection verification before continuing.
 
 Never put passwords or verification codes in plugin configuration. Treat the
-callback address as sensitive; clear the clipboard if automatic cleanup is denied.
+callback address as sensitive. Clear the clipboard if automatic cleanup is denied.
 A mobile device may open the Blink app instead of leaving a copyable callback.
 Use the [authentication guide](../../../docs/authentication.md) for recovery and
 its validation boundaries.
@@ -80,52 +78,46 @@ its validation boundaries.
 | Section | Your task |
 | --- | --- |
 | **Overview & connection** | Inspect stored-session status and test the connection. |
-| **Cameras in Home** | Include cameras, choose names, and configure motion, temperature and camera overrides. |
-| **HomeKit recording** | Select recording cameras and review prerequisites, timing and storage limits. |
+| **Cameras in Home** | Include cameras, choose names, and configure motion, temperature, and camera overrides. |
+| **HomeKit recording** | Select recording cameras and review prerequisites, timing, and storage limits. |
 | **Live viewing & sound** | Allow live viewing and audio, and choose picture quality. |
-| **Advanced & troubleshooting** | Adjust status polling, previews and diagnostics; manage the account. |
+| **Advanced & troubleshooting** | Adjust status polling, previews, and diagnostics, and manage the account. |
 
 Start in **Cameras in Home** and choose from discovered devices. A per-camera
-name override gives controls a consistent prefix; changing a name only in Home
-does not rename its other services.
-
-![Cameras in Home with synthetic camera inclusion, naming and per-camera controls](images/cameras-in-home.png)
-
-*Example devices show where to choose inclusion and names. Your discovery list
-will differ. Motion-sensor visibility and recording enablement are separate.*
+name override gives controls a consistent prefix. To rename the camera and its
+related controls together, set the name in the plugin.
 
 Click Homebridge's **Save**, then restart the Blink child bridge. Navigation keeps
-drafts; selections and connection tests do not apply them. Save or discard drafts
-before account-maintenance actions.
+drafts until you save or discard them. Do this before account-maintenance actions.
 
 Add an unpaired child bridge through Homebridge's normal pairing flow. Keep
-existing pairings: recording uses the same camera accessories, rooms and
-automations, with no separate replay camera.
+existing pairings so recordings appear under the camera you already use.
 
-## 4. Verify live video, audio and snapshots
+![Cameras in Home with the example Front door camera expanded to show selection and naming controls](images/cameras-in-home.png)
 
-Open **Live viewing & sound**. Live viewing and camera audio default to enabled;
-keep automatic picture selection for your first check. Save and restart after
-changes.
+## 4. Verify live video, audio, and snapshots
+
+Open **Live viewing & sound**. Live viewing and camera audio are enabled by
+default. Keep **Current quality (Home chooses)** for your first check. Save and
+restart after changes.
 
 ![Live viewing and sound settings with synthetic viewing, quality and audio choices](images/live-viewing-sound.png)
 
-*Plugin audio applies to live viewing and recording; Home controls recording
-audio separately.*
+*For recording sound, also turn on **Record Audio** in Home.*
 
 Check changing video and current sound in Home, then close and reopen the camera.
 A cached picture or “Live” label does not prove sustained playback.
 
 Snapshots normally use a 60-second cache. Persistent caching keeps the last
-image until a refresh request; the **Refresh Snapshot** switch returns Off even
-when its attempt fails. For native-recording cameras, automatic requests read the
+image until a refresh request. The **Refresh Snapshot** switch returns to Off
+after each attempt. For native-recording cameras, automatic requests read the
 existing thumbnail without requesting capture. The explicit refresh switch can
 still request a new capture. Busy-camera fallback may return an existing image.
 
 If video stutters, change one setting at a time. Lower live output profiles can
 reduce encoding work. Home negotiates recording format separately. Explicit
-per-camera input quality changes Blink's persistent camera quality too; returning
-to `auto` does not restore the previous value. See
+per-camera input quality changes Blink's persistent camera quality too. Returning
+to `auto` leaves the last quality set in Blink. See
 [quality settings](../../../docs/streaming.md#input-and-output-quality).
 
 ## 5. Enable native clip recording
@@ -136,22 +128,18 @@ a cloud clip alone does not establish that source. Without a completed native
 clip, the plugin has no recording to offer.
 
 In **HomeKit recording**, select one camera, Save, and restart the child bridge.
-Recording defaults to off for every camera. The plugin receives Blink motion push
-notifications and schedules acquisition of completed clips; it starts no idle
-recording feed or recurring storage preparation. Ordinary state polling is a
-separate setting.
 
-![HomeKit recording setup with synthetic camera choices, prerequisites and timing controls](images/recording-setup.png)
+![HomeKit recording with the setup checklist and camera selection checkboxes](images/recording-setup.png)
 
-*The setup panel selects cameras and explains prerequisites. Example state does
-not establish permission or playback in Apple Home.*
+On a Blink motion alert, the plugin schedules a lookup for completed clips from
+that camera. The first lookup is eligible 60 seconds after the alert by default.
+Catalog spacing, queueing, and retries can add time. Allow more time for the
+clip to download, prepare, and appear in Home.
 
-Keep **Early Notification** at **Leave unchanged** unless you intend to manage
-Blink's preference. **Force on** and **Force off** can change when notifications
-arrive, but neither guarantees faster clip availability. The normal initial lookup
-delay is 60 seconds; queueing, catalog cooldown and missing-clip retries can add
-time. See [timing and Early Notification](../../../docs/configuration.md#early-notification-and-clip-scheduling)
-before tuning it.
+Starting with `2.0.2-beta.2`, the plugin matches clip and alert times without
+changing the camera's notification timing in Blink. See the
+[clip matching and scheduling reference](../../../docs/configuration.md#clip-matching-and-scheduling)
+for the timing controls and retry limits.
 
 ## 6. Test one fresh recording
 
@@ -162,35 +150,30 @@ active home hub, iCloud+ allowance, and audio setting before triggering motion.
 
 Play the finished event in Blink **Local Storage** first. After download and
 preparation, open the saved event under the same camera in Home. Play past the
-thumbnail and check the beginning, middle and end. Test again after enabling any
+thumbnail and check the beginning, middle, and end. Test again after enabling any
 specific motion filters or Activity Zones.
 
 ## 7. Review and keep important footage
 
-Look around delivery time as well as Blink capture time. Delayed offers do not
-insert footage at arbitrary historical points. Clip length comes from Blink's
-recording, not the motion-sensor timeout.
+Look around delivery time as well as Blink capture time. Playback length comes
+from the completed Blink clip.
 
-Export important saved clips through Home. The plugin is a temporary processing
-and delivery host, not an archive. It removes its local working source after
-processing reaches a terminal result; Blink originals remain on Blink storage.
-Recoverable media faults may use one bounded salvage pass. If usable video is
-recovered with replacement silence, logs identify degraded audio; Home audio-off
-permission still produces no audio track.
+Export important saved clips through Home. The plugin removes its temporary copy
+after delivery or final failure. The original remains on Blink storage.
+See [recoverable media and temporary storage](../../../docs/configuration.md#recoverable-media-and-temporary-storage)
+for how the plugin handles preparation failures and replacement silence.
 
-Release checks exercised the packaged plugin with external FFmpeg and synthetic
-clips. Verify saved playback and retention on your own cameras after setup or
-upgrade.
+Verify saved playback and retention on your own cameras after setup or upgrade.
 
 ## If a step does not work
 
 | What you see | Next check |
 | --- | --- |
-| Sign-in or verification stalls | Follow [account recovery](../../../docs/authentication.md); distinguish hosted MFA from post-token verification. |
+| Sign-in or verification stalls | Follow [account recovery](../../../docs/authentication.md) and distinguish hosted MFA from post-token verification. |
 | Settings appear unapplied | Save, restart the Blink child bridge, then reopen settings. |
 | No native clip in Blink | Resolve Blink capture and Local Storage first. |
 | Motion arrives but Home has no recording | Check per-camera Home/Away permission, Any Motion, clip matching and preparation using [recording troubleshooting](../../../docs/troubleshooting.md#motion-arrives-but-no-home-recording-appears). |
-| A Home offer has no playable saved event | Check delivery time and playback manually; retain sanitized timestamps and avoid repeating an uncertain offer. |
+| A Home offer has no playable saved event | Check near delivery time in the camera timeline and try to play the event. Keep sanitized timestamps for troubleshooting. |
 | Live video fails or stutters | Close Home viewers, check the camera in Blink, then follow [streaming troubleshooting](../../../docs/troubleshooting.md#live-video-fails-stutters-or-stops). |
 
 Use [bounded diagnostics](../../../docs/debug_logging_spec.md) for a report. Keep
