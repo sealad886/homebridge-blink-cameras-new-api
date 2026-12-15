@@ -79,12 +79,27 @@
         "@typescript-eslint/parser": "^8.73.0",
         "eslint": "^9.39.2",
         "homebridge": "^1.11.1",
-        "jest": "^30.2.0",
+        "jest": "^30.5.2",
         "nodemon": "^3.1.11",
         "npm-check-updates": "^19.3.1",
         "prettier": "^3.8.0",
-        "ts-jest": "^29.4.6",
+        "ts-jest": "^29.4.15",
         "typescript": "^5.9.3"
+    },
+    "overrides": {
+        "@jest/reporters": {
+            "glob": "14.0.6"
+        },
+        "jest-config": {
+            "glob": "14.0.6"
+        },
+        "jest-runtime": {
+            "glob": "14.0.6"
+        },
+        "test-exclude": {
+            "glob": "14.0.6",
+            "minimatch": "11.0.13"
+        }
     },
     "scripts": {
         "blink-api:decompile": "node scripts/blink-api-contract/index.cjs decompile --apk-dir logs/blink-apk/59.2-29823413/apks --output-dir logs/blink-apk/59.2-29823413/decompiled",
