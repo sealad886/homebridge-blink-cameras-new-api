@@ -157,11 +157,14 @@ describe('native recording runtime composition', () => {
     };
     runtime = await NativeRecordingRuntime.create(options); runtimes.push(runtime);
     if (overrides.start !== false) await runtime.start();
-    const notification = (id = 'motion-1', values: Record<string, string> = {}): FcmNotification => ({
-      persistentMessageId: id, scope, receivedAt: Date.now(), activatedAt: Date.now(),
-      data: { category: 'motion', event_type: 'cam2sm_motion', camera: '40', target: 'camera', network: '20',
-        created_at: new Date(Date.now()).toISOString(), ...values },
-    });
+    const notification = (id = 'motion-1', values: Record<string, string> = {}): FcmNotification => {
+      const receivedAt = Date.now();
+      return {
+        persistentMessageId: id, scope, receivedAt, activatedAt: receivedAt,
+        data: { category: 'motion', event_type: 'cam2sm_motion', camera: '40', target: 'camera', network: '20',
+          created_at: new Date(receivedAt).toISOString(), ...values },
+      };
+    };
     const push = (message = notification()) => source.onNotification(message, new globalThis.AbortController().signal);
     const rebind = async (next: Partial<NativeRecordingRuntimeOptions> = {}) => {
       runtime = await NativeRecordingRuntime.create({ ...options, ...next }); runtimes.push(runtime);
@@ -2361,9 +2364,12 @@ describe('native recording runtime composition', () => {
       const owner = api.getRemoteOperationState().stateCommand!;
       expect(owner).toMatchObject({ kind: 'arm', phase: 'unresolved', ...(acknowledged ? { commandId: 707 } : {}) });
       expect(api.getRemoteOperationState().persistenceFailed).toBe(true);
-      const notify = () => source.onNotification({ persistentMessageId: randomUUID(), scope, receivedAt: Date.now(), activatedAt: Date.now(),
-        data: { category: 'motion', event_type: 'cam2sm_motion', camera: '40', target: 'camera', network: '20',
-          created_at: new Date(Date.now()).toISOString() } }, new globalThis.AbortController().signal);
+      const notify = () => {
+        const receivedAt = Date.now();
+        return source.onNotification({ persistentMessageId: randomUUID(), scope, receivedAt, activatedAt: receivedAt,
+          data: { category: 'motion', event_type: 'cam2sm_motion', camera: '40', target: 'camera', network: '20',
+            created_at: new Date(receivedAt).toISOString() } }, new globalThis.AbortController().signal);
+      };
       failAll = false; failLatest = true;
       await expect(runtime.retryConnection()).rejects.toBeDefined();
       expect(events).not.toContain('persistence-recovered');

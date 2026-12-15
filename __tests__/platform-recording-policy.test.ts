@@ -122,9 +122,10 @@ describe('platform native recording and ordinary command ownership', () => {
 
     const consumer = createRuntime.mock.calls[0][0].devices[0];
     const motion = jest.spyOn(consumer, 'motion');
+    const receivedAt = Date.now();
     const notification = { persistentMessageId: 'motion-without-media', scope: { accountId: 10, clientId: 11, tier: 'u001' },
-      receivedAt: Date.now(), activatedAt: Date.now(), data: { category: 'motion', event_type: 'cloud_motion', camera: '40', target: 'camera', network: '20',
-        created_at: new Date().toISOString() } };
+      receivedAt, activatedAt: receivedAt, data: { category: 'motion', event_type: 'cloud_motion', camera: '40', target: 'camera', network: '20',
+        created_at: new Date(receivedAt).toISOString() } };
     const fcmOptions = (FcmEventSource as jest.Mock).mock.calls[0][0] as FcmEventSourceOptions;
     await fcmOptions.onNotification(notification, new AbortController().signal);
     expect(motion).toHaveBeenCalledTimes(1);
@@ -664,12 +665,15 @@ describe('platform native recording and ordinary command ownership', () => {
     expect(consumer.binding).toMatchObject({ cameraId: 'owl:40', networkId: next.owls[0].network_id });
     const motion = jest.spyOn(consumer, 'motion');
     const receiver = (FcmEventSource as jest.Mock).mock.calls.at(-1)![0] as FcmEventSourceOptions;
-    const notify = (network: number) => receiver.onNotification({
-      persistentMessageId: `motion-${network}`, scope: { accountId: 10, clientId: 11, tier: 'u001' },
-      receivedAt: Date.now(), activatedAt: Date.now(),
-      data: { category: 'motion', event_type: 'cloud_motion', camera: '40', target: 'owl', network: String(network),
-        created_at: new Date().toISOString() },
-    }, new globalThis.AbortController().signal);
+    const notify = (network: number) => {
+      const receivedAt = Date.now();
+      return receiver.onNotification({
+        persistentMessageId: `motion-${network}`, scope: { accountId: 10, clientId: 11, tier: 'u001' },
+        receivedAt, activatedAt: receivedAt,
+        data: { category: 'motion', event_type: 'cloud_motion', camera: '40', target: 'owl', network: String(network),
+          created_at: new Date(receivedAt).toISOString() },
+      }, new globalThis.AbortController().signal);
+    };
     if (change === 'rebind') {
       await notify(20);
       expect(motion).not.toHaveBeenCalled();
