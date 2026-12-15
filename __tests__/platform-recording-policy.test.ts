@@ -285,7 +285,16 @@ describe('platform native recording and ordinary command ownership', () => {
     }
   });
 
-  it('keeps recording policy independent of saved notification fields and raw camera model changes', async () => {
+  it('reports retired tolerance once without changing the inherited lookback or logging its value', async () => {
+    const platform = await launch(emptyHomescreen(), { platform: 'BlinkCameras',
+      nativeRecording: { matchToleranceSeconds: 'retired-value', maxJobAgeSeconds: 300 } });
+    expect(createRuntime.mock.calls[0][0].config.clipLookbackMs).toBe(300_000);
+    const notices = jest.mocked(platform.log.warn).mock.calls.filter(([message]) => String(message).includes('matchToleranceSeconds'));
+    expect(notices).toHaveLength(1);
+    expect(JSON.stringify(notices)).not.toContain('retired-value');
+  });
+
+  it('refreshes the cloud hardware binding independently of notification preferences and clip length', async () => {
     const homescreen = emptyHomescreen();
     homescreen.cameras.push({ id: 40, network_id: 20, name: 'Entry', enabled: true, type: 'catalina', clip_length: 60 });
     const overrides = [{ deviceIdentifier: 'camera:40', earlyNotificationMode: 'unmanaged', disableEarlyNotification: false, homeKitSecureVideo: true }];
@@ -299,20 +308,20 @@ describe('platform native recording and ordinary command ownership', () => {
     }));
     expect(config).toEqual(original);
 
-    const consumer = createRuntime.mock.calls[0][0].devices[0];
-    expect(consumer.clipLengthSeconds?.()).toBe(60);
     overrides[0].earlyNotificationMode = 'off';
     const changedModel = globalThis.structuredClone(homescreen);
-    changedModel.cameras[0].type = 'unsupported-model';
     changedModel.cameras[0].clip_length = 30;
     await refresh(platform, changedModel);
-    expect(consumer.clipLengthSeconds?.()).toBe(30);
     expect(createRuntime).toHaveBeenCalledTimes(1);
 
-    overrides[0].homeKitSecureVideo = false;
+    changedModel.cameras[0].type = 'catalina2';
     await refresh(platform, changedModel);
     expect(createRuntime).toHaveBeenCalledTimes(2);
-    expect(createRuntime.mock.calls[1][0].devices[0].settings.homeKitSecureVideo).toBe(false);
+    expect(createRuntime.mock.calls[1][0].devices[0].binding.mediaDeviceType).toBe('catalina2');
+    overrides[0].homeKitSecureVideo = false;
+    await refresh(platform, changedModel);
+    expect(createRuntime).toHaveBeenCalledTimes(3);
+    expect(createRuntime.mock.calls[2][0].devices[0].settings.homeKitSecureVideo).toBe(false);
   });
 
   it('retains the public receiver retry when it joins an ordinary in-flight status poll', async () => {
@@ -488,6 +497,73 @@ describe('platform native recording and ordinary command ownership', () => {
     expect(state.remoteOperations?.stateCommand).toBeUndefined();
     expect(state.nativeByModule).toEqual({});
     expect(state.downloads).toEqual([]);
+  });
+
+  it('delivers a fresh doorbell press with motion and recording disabled, ignoring stale, future, or foreign presses', async () => {
+    const homescreen = emptyHomescreen();
+    homescreen.doorbells.push({ id: 40, network_id: 20, name: 'Front', type: 'seagull', enabled: true });
+    const platform = await launch(homescreen);
+    const receiver = (FcmEventSource as jest.Mock).mock.calls[0][0] as FcmEventSourceOptions;
+    const consumer = createRuntime.mock.calls[0][0].devices[0];
+    const motion = jest.spyOn(consumer, 'motion');
+    const accessory = platform.accessories.find(item => item.UUID === api.hap.uuid.generate('blink-doorbell-40'))!;
+    const event = accessory.getService(platform.Service.Doorbell)!.getCharacteristic(platform.Characteristic.ProgrammableSwitchEvent);
+    const update = jest.spyOn(event, 'updateValue');
+    const now = Date.now();
+    const notify = (id: string, at: number, network = '20') => receiver.onNotification({
+      persistentMessageId: id, scope: { accountId: 10, clientId: 11, tier: 'u001' },
+      receivedAt: now, activatedAt: now - 120_000, data: { category: 'media', event_type: 'button_press',
+        camera: '40', target: 'doorbell', network, created_at: new Date(at).toISOString() },
+    }, new AbortController().signal);
+    await notify('valid', now);
+    await notify('wrong-network', now, '21');
+    await notify('stale', now - 60_001);
+    await notify('future', now + 1);
+    expect(source.setDemand).toHaveBeenCalledWith({ motionAccessory: true, hsv: false });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(api.hap.Characteristic.ProgrammableSwitchEvent.SINGLE_PRESS);
+    expect(motion).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['account', 'serial', 'ambiguous'] as const)('prevents a change in %s identity from reusing an existing recording target', async change => {
+    const homescreen = emptyHomescreen();
+    homescreen.cameras.push({ id: 40, network_id: 20, name: 'Entry', serial: 'original', enabled: true });
+    const platform = await launch(homescreen, { platform: 'BlinkCameras', exposeMotionDetected: true });
+    const previous = await createRuntime.mock.results[0].value as NativeRecordingRuntime;
+    const stop = jest.spyOn(previous, 'stop');
+    const next = globalThis.structuredClone(homescreen);
+    if (change === 'serial') next.cameras[0].serial = 'replacement';
+    if (change === 'account') {
+      const original = client.getCachedIdentity();
+      jest.spyOn(client, 'getCachedIdentity').mockReturnValue({ ...original, accountId: 12 });
+      next.account.account_id = 12;
+    }
+    if (change === 'ambiguous') {
+      next.cameras[0].type = 'owl';
+      next.owls.push({ ...next.cameras[0], name: 'Different' });
+    }
+    await refresh(platform, next);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(createRuntime.mock.calls.at(-1)![0].devices).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes per-event storage capability from radio range, name, and a stale enabled flag', async () => {
+    const homescreen = emptyHomescreen();
+    for (const [index, name] of ['XR', 'XR+', 'Core', 'standalone Mini'].entries()) {
+      const network = 21 + index;
+      homescreen.networks.push({ id: network, name, armed: true });
+      if (index < 3) homescreen.sync_modules.push({ id: network + 10, network_id: network, name, status: 'online',
+        local_storage_enabled: false, local_storage_compatible: index !== 2 });
+      const device = { id: 40 + index, network_id: network, name, enabled: true };
+      if (index === 3) homescreen.owls.push({ ...device, type: 'owl' });
+      else homescreen.cameras.push({ ...device, type: 'catalina' });
+    }
+    await launch(homescreen);
+    expect(createRuntime.mock.calls[0][0].devices.map(d => [d.binding.target, d.nativeStorage?.moduleId]))
+      .toEqual([['camera', '21:31'], ['camera', '22:32'], ['camera', undefined], ['owl', undefined]]);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('keeps excluded identities in the matching inventory while filtering event and delivery consumers', async () => {

@@ -3,7 +3,7 @@ import process from 'node:process';
 import { fork } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
-import { parseBlinkOffsetTimestamp } from '../motion-events';
+import { isDoorbellPress, parseBlinkOffsetTimestamp } from '../motion-events';
 import { boundedJson, FCM_LIMITS, validCredentials, validData, validFirebase, validPersistentId, validScope,
   type FcmAudit, type FcmFailure, type FcmNotification, type FcmReceiverState, type FcmScope,
   type FcmWorkerHandle, type FirebaseConfig, type WorkerCommand, type WorkerEvent, type FcmSourceStatus } from './types';
@@ -216,7 +216,10 @@ export class FcmEventSource {
       const created = message.data && parseBlinkOffsetTimestamp(message.data.created_at);
       this.lastMessageAt = this.now();
       const deliver = !duplicate && message.data !== null && created !== null && created !== undefined
-        && created >= this.activatedAt && created <= this.now() + 60_000;
+        && created >= this.activatedAt && created <= Math.min(this.lastMessageAt, message.receivedAt);
+      const press = deliver && isDoorbellPress(message.data!);
+      // A doorbell callback can ring before it fails. Commit the existing ID before it can run.
+      if (press && (!await this.persistMessageId(message.persistentId, worker, epoch) || !this.owns(epoch, worker))) return;
       if (deliver) {
         try {
           await abortable(this.options.onNotification({ persistentMessageId: message.persistentId, data: clone(message.data!),
@@ -225,11 +228,7 @@ export class FcmEventSource {
         if (this.owns(epoch, worker)) this.lastHandoffAt = this.now();
       }
       if (!this.owns(epoch, worker)) return;
-      if (!duplicate) {
-        const persistentIds = [...this.state.persistentIds, message.persistentId].slice(-FCM_LIMITS.persistentIds);
-        try { await this.persist({ ...this.state, persistentIds }); }
-        catch { await this.fail('persistence-failed', false, worker, epoch); return; }
-      }
+      if (!duplicate && !press && !await this.persistMessageId(message.persistentId, worker, epoch)) return;
       if (this.owns(epoch, worker)) {
         worker.send({ type: 'ack', persistentId: message.persistentId });
         this.audit(deliver ? { event: 'message-accepted' } : { event: 'message-ignored', disposition: duplicate ? 'duplicate'
@@ -239,6 +238,12 @@ export class FcmEventSource {
     } else if (message.type === 'failure' && failures.has(message.reason) && typeof message.retryable === 'boolean') {
       await this.fail(message.reason, message.retryable, worker, epoch);
     } else { await this.fail('protocol-error', false, worker, epoch); }
+  }
+
+  private async persistMessageId(id: string, worker: FcmWorkerHandle, epoch: number): Promise<boolean> {
+    const persistentIds = [...this.state.persistentIds, id].slice(-FCM_LIMITS.persistentIds);
+    try { await this.persist({ ...this.state, persistentIds }); return true; }
+    catch { await this.fail('persistence-failed', false, worker, epoch); return false; }
   }
 
   private async persist(next: FcmReceiverState): Promise<void> {

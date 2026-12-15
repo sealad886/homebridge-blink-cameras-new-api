@@ -54,6 +54,10 @@ async function ready(f: ReturnType<typeof fixture>, value = credentials()) {
 }
 const message = (id = 'motion-1', createdAt = Date.now()) => ({ type: 'notification', persistentId: id,
   receivedAt: Date.now(), data: { category: 'motion', event_type: 'cam2sm_motion', created_at: new Date(createdAt).toISOString() } });
+const press = (id = 'press-1', createdAt = Date.now()) => {
+  const input = message(id, createdAt);
+  return { ...input, data: { ...input.data, category: 'media', event_type: 'button_press', target: 'doorbell', camera: '40' } };
+};
 
 beforeEach(() => { jest.useFakeTimers(); jest.setSystemTime(new Date('2026-11-09T10:00:00Z')); });
 afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
@@ -166,6 +170,7 @@ it('acknowledges a message only after downstream acceptance and receiver state a
   f.notification.mockImplementationOnce(() => accepted.promise);
   worker.emit(message()); await flush();
   expect(worker.send).not.toHaveBeenCalledWith({ type: 'ack', persistentId: 'motion-1' });
+  expect(f.source.snapshot().persistentIds).not.toContain('motion-1');
   accepted.resolve(); await flush();
   expect(f.source.snapshot().persistentIds).toContain('motion-1');
   expect(worker.send).toHaveBeenLastCalledWith({ type: 'ack', persistentId: 'motion-1' });
@@ -191,10 +196,75 @@ it('does not acknowledge downstream/persistence failures and fences late callbac
 it('does not replay the disabled period or invalid/future notification timestamps', async () => {
   const f = fixture(); const worker = await ready(f);
   worker.emit(message('old', Date.now() - 1000));
-  worker.emit(message('future', Date.now() + 61000));
+  worker.emit(message('future', Date.now() + 1));
   worker.emit({ ...message('invalid'), data: { created_at: 'not-an-offset-time' } }); await flush();
   expect(f.notification).not.toHaveBeenCalled();
   expect(f.source.snapshot().persistentIds).toEqual(['old', 'future', 'invalid']);
+  await f.source.stop();
+});
+
+it('commits a press once before its callback and acknowledges only after the callback resolves', async () => {
+  const f = fixture(); const worker = await ready(f);
+  const durable = deferred<void>(); const handled = deferred<void>();
+  const saves = f.saveState.mock.calls.length;
+  f.saveState.mockImplementationOnce(() => durable.promise);
+  f.notification.mockImplementationOnce(() => handled.promise);
+  worker.emit(press()); await flush();
+  expect(f.notification).not.toHaveBeenCalled();
+  expect(f.source.snapshot().persistentIds).toEqual([]);
+  durable.resolve(); await flush();
+  expect(f.source.snapshot().persistentIds).toEqual(['press-1']);
+  expect(f.notification).toHaveBeenCalledTimes(1);
+  expect(worker.send).not.toHaveBeenCalledWith({ type: 'ack', persistentId: 'press-1' });
+  handled.resolve(); await flush();
+  expect(worker.send).toHaveBeenLastCalledWith({ type: 'ack', persistentId: 'press-1' });
+  worker.emit(press()); await flush();
+  expect(f.notification).toHaveBeenCalledTimes(1);
+  expect(f.saveState).toHaveBeenCalledTimes(saves + 1);
+  expect(f.audit).toContainEqual({ event: 'message-ignored', disposition: 'duplicate' });
+  await f.source.stop();
+});
+
+it('does not deliver or acknowledge a press when its durable write fails', async () => {
+  const f = fixture(); const worker = await ready(f);
+  f.saveState.mockRejectedValueOnce(new Error('disk unavailable'));
+  worker.emit(press()); await flush();
+  expect(f.notification).not.toHaveBeenCalled();
+  expect(f.source.snapshot().persistentIds).toEqual([]);
+  expect(worker.send).not.toHaveBeenCalledWith({ type: 'ack', persistentId: 'press-1' });
+  expect(f.audit).toContainEqual({ event: 'faulted', reason: 'persistence-failed' });
+  await f.source.stop();
+});
+
+it('suppresses a committed press on reconnect if its callback could have rung before failing', async () => {
+  const f = fixture(); const worker = await ready(f); const input = press();
+  f.notification.mockRejectedValueOnce(new Error('callback failed after ring'));
+  worker.emit(input); await flush();
+  expect(f.source.snapshot().persistentIds).toEqual(['press-1']);
+  expect(worker.send).not.toHaveBeenCalledWith({ type: 'ack', persistentId: 'press-1' });
+  await jest.advanceTimersByTimeAsync(5000);
+  const next = await ready(f);
+  expect(next.send).toHaveBeenCalledWith(expect.objectContaining({ type: 'start', persistentIds: ['press-1'] }));
+  next.emit(input); await flush();
+  expect(next.send).toHaveBeenLastCalledWith({ type: 'ack', persistentId: 'press-1' });
+  expect(f.notification).toHaveBeenCalledTimes(1);
+  await f.source.stop();
+});
+
+it('suppresses pre-activation and future-at-receipt presses across reconnect', async () => {
+  const f = fixture(); await ready(f); const enabledAt = Date.now();
+  await jest.advanceTimersByTimeAsync(5000);
+  await f.source.reconnect();
+  const worker = await ready(f);
+  const offset = press('offset', enabledAt);
+  offset.data.created_at = '2026-11-09T09:00:00-01:00';
+  worker.emit(press('old', enabledAt - 1));
+  worker.emit({ ...press('future-at-receipt'), receivedAt: Date.now() - 1 });
+  worker.emit(offset); await flush();
+  expect(f.notification).toHaveBeenCalledTimes(1);
+  expect(f.notification).toHaveBeenCalledWith(expect.objectContaining({ persistentMessageId: 'offset', activatedAt: enabledAt }), expect.anything());
+  expect(f.audit).toContainEqual({ event: 'message-ignored', disposition: 'pre-activation' });
+  expect(f.audit).toContainEqual({ event: 'message-ignored', disposition: 'future-timestamp' });
   await f.source.stop();
 });
 

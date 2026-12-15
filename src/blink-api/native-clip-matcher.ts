@@ -3,15 +3,15 @@ import { isNativeMotionDevice, parseBlinkOffsetTimestamp, type NativeMotionDevic
 
 export interface NativeClipCatalogScope extends NativeStorageScope { moduleId: string; }
 
-export interface NativeClipMatchOptions {
-  catalog: NativeStorageCatalog;
+export interface NativeClipFindOptions {
+  catalog: NativeStorageCatalog | ReturnType<typeof indexNativeCatalog>;
   /** Scope of the accepted catalog workflow, not inferred from a media URL. */
   scope: NativeClipCatalogScope;
   camera: NativeMotionDevice;
   /** All known devices, including devices not enabled for HSV, detect name collisions. */
   devices: readonly NativeMotionDevice[];
-  occurredAt: number;
-  toleranceMs: number;
+  notBefore: number;
+  notAfter: number;
   consumedClipIdentities?: ReadonlySet<string>;
 }
 
@@ -33,15 +33,9 @@ export interface NativeClipCandidate {
 }
 
 type NativeClipSelectionFailure = { status: 'missing'; eligibility: NativeClipEligibility }
-  | { status: 'ambiguous'; reason: 'duplicate-device-name' | 'conflicting-clip-identity' | 'equidistant-clips' }
+  | { status: 'ambiguous'; reason: 'duplicate-device-name' }
   | { status: 'invalid'; reason: 'scope-mismatch' | 'unknown-camera' | 'invalid-input' };
 
-export type NativeClipMatchResult = ({ status: 'matched'; deltaMs: number } & NativeClipCandidate) | NativeClipSelectionFailure;
-
-export type NativeClipFindOptions = Omit<NativeClipMatchOptions, 'occurredAt' | 'toleranceMs'> & {
-  notBefore: number;
-  notAfter: number;
-};
 export type NativeClipFindResult = { status: 'found'; clips: NativeClipCandidate[] } | NativeClipSelectionFailure;
 
 const positiveId = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -54,42 +48,47 @@ const deviceIdentity = (device: NativeMotionDevice): string => JSON.stringify([d
 // Observed USB catalog names retain only ASCII alphanumerics from the full provider name.
 const catalogNames = (name: string): string[] => [name, name.replace(/[^a-zA-Z0-9]/g, '')].filter(Boolean);
 
-/** Stable across catalog refreshes and equivalent timestamp-offset spellings. */
-export function nativeClipIdentity(scope: NativeClipCatalogScope, clip: NativeStorageClip): string | null {
-  if (!clip || typeof clip !== 'object') return null;
-  const capturedAt = parseBlinkOffsetTimestamp(clip.capturedAt);
+function clipKey(scope: NativeClipCatalogScope, clip: NativeStorageClip, capturedAt: number | null): string | null {
   if (!validScope(scope) || !positiveId(clip.clipId) || clip.networkId !== scope.networkId || !text(clip.deviceName) || capturedAt === null) return null;
   return JSON.stringify([scope.accountId, scope.networkId, scope.syncModuleId, clip.clipId, clip.deviceName, capturedAt]);
 }
 
-/**
- * Matches exact raw or compacted authoritative names only. URLs remain opaque,
- * and notification-created_at is not promoted to a measured physical PIR time.
- */
-export function matchNativeClip(options: NativeClipMatchOptions): NativeClipMatchResult {
-  const { scope, camera, occurredAt, toleranceMs } = options;
-  if (!validScope(scope) || !isNativeMotionDevice(camera) || !sameScope(scope, camera)) return { status: 'invalid', reason: 'scope-mismatch' };
-  if (!Number.isSafeInteger(occurredAt) || occurredAt < 0 || !Number.isSafeInteger(toleranceMs) || toleranceMs < 0) {
-    return { status: 'invalid', reason: 'invalid-input' };
+/** Stable across catalog refreshes and equivalent timestamp-offset spellings. */
+export function nativeClipIdentity(scope: NativeClipCatalogScope, clip: NativeStorageClip): string | null {
+  return clip && typeof clip === 'object' ? clipKey(scope, clip, parseBlinkOffsetTimestamp(clip.capturedAt)) : null;
+}
+
+/** One pass per module listing, including collisions with cameras that did not wake. */
+export function indexNativeCatalog(catalog: NativeStorageCatalog, networkId: number) {
+  type Row = { clip: NativeStorageClip; captureTimeMs: number | null };
+  const byName = new Map<string, Row[]>(), seen = new Map<number, Row>();
+  const collisions = new Set<number>();
+  let wrongNetwork = 0, invalidMetadata = 0;
+  for (const clip of catalog.clips) {
+    if (!clip || typeof clip.deviceName !== 'string') {
+      if (clip?.networkId === networkId) collisions.add(clip.clipId);
+      invalidMetadata++;
+      continue;
+    }
+    if (clip.networkId !== networkId) { wrongNetwork++; continue; }
+    const row = { clip, captureTimeMs: parseBlinkOffsetTimestamp(clip.capturedAt) };
+    const first = seen.get(clip.clipId);
+    if (!first) seen.set(clip.clipId, row);
+    else if (first.clip.deviceName !== clip.deviceName || first.captureTimeMs !== row.captureTimeMs
+      || first.clip.mediaUrl !== clip.mediaUrl) collisions.add(clip.clipId);
+    const group = byName.get(clip.deviceName);
+    if (group) group.push(row);
+    else byName.set(clip.deviceName, [row]);
   }
-  const result = selectNativeClips({ ...options, notBefore: Math.max(0, occurredAt - toleranceMs),
-    notAfter: Math.min(Number.MAX_SAFE_INTEGER, occurredAt + toleranceMs) }, true);
-  if (result.status !== 'found') return result;
-  const distance = (candidate: NativeClipCandidate) => Math.abs(candidate.captureTimeMs - occurredAt);
-  const [selected, next] = result.clips.sort((a, b) => distance(a) - distance(b));
-  if (next && distance(selected) === distance(next)) return { status: 'ambiguous', reason: 'equidistant-clips' };
-  return { status: 'matched', ...selected, deltaMs: selected.captureTimeMs - occurredAt };
+  return { byName, collisions, wrongNetwork, invalidMetadata, networkId, rows: catalog.clips.length, manifestId: catalog.manifestId };
 }
 
 /** List distinct, eligible clips for this camera in capture order. */
 export function findNativeClips(options: NativeClipFindOptions): NativeClipFindResult {
-  return selectNativeClips(options, false);
-}
-
-function selectNativeClips(options: NativeClipFindOptions, rejectConflicts: boolean): NativeClipFindResult {
   const { catalog, scope, camera, notBefore, notAfter } = options;
   if (!validScope(scope) || !isNativeMotionDevice(camera) || !sameScope(scope, camera)) return { status: 'invalid', reason: 'scope-mismatch' };
-  if (!catalog || !Array.isArray(catalog.clips) || catalog.clips.length > 1_000 || !Array.isArray(options.devices)
+  if (!catalog || ('byName' in catalog ? catalog.networkId !== scope.networkId : !Array.isArray(catalog.clips) || catalog.clips.length > 1_000)
+    || !Array.isArray(options.devices)
     || options.devices.length > 1_000 || options.devices.some(device => !isNativeMotionDevice(device))
     || !Number.isSafeInteger(notBefore) || notBefore < 0 || !Number.isSafeInteger(notAfter) || notAfter < notBefore) return { status: 'invalid', reason: 'invalid-input' };
   const devices = options.devices.filter(device => isNativeMotionDevice(device) && sameScope(scope, device));
@@ -99,35 +98,22 @@ function selectNativeClips(options: NativeClipFindOptions, rejectConflicts: bool
   const names = new Set(catalogNames(camera.nativeName));
   const sameName = new Set(devices.filter(device => catalogNames(device.nativeName).some(name => names.has(name))).map(deviceIdentity));
   if (sameName.size > 1) return { status: 'ambiguous', reason: 'duplicate-device-name' };
-  const eligibility: NativeClipEligibility = { rows: catalog.clips.length, wrongNetwork: 0, otherName: 0,
-    invalidMetadata: 0, outsideWindow: 0, consumed: 0 };
-  if (!eligibility.rows) return { status: 'missing', eligibility };
-  const manifestId = catalog.manifestId;
+  const index = 'byName' in catalog ? catalog : indexNativeCatalog(catalog, scope.networkId);
+  const { rows, wrongNetwork, invalidMetadata, collisions, manifestId } = index;
+  const eligibility: NativeClipEligibility = { rows, wrongNetwork, otherName: rows - wrongNetwork - invalidMetadata,
+    invalidMetadata, outsideWindow: 0, consumed: 0 };
+  if (!rows) return { status: 'missing', eligibility };
   if (!positiveId(manifestId)) return { status: 'invalid', reason: 'invalid-input' };
-
-  const fingerprints = new Map<number, string>();
-  const collisions = new Set<number>();
-  for (const clip of catalog.clips) {
-    if (!clip || !positiveId(clip.clipId) || clip.networkId !== scope.networkId) continue;
-    const signature = JSON.stringify([clip.deviceName, parseBlinkOffsetTimestamp(clip.capturedAt), clip.mediaUrl]);
-    if (fingerprints.has(clip.clipId) && fingerprints.get(clip.clipId) !== signature) collisions.add(clip.clipId);
-    else fingerprints.set(clip.clipId, signature);
-  }
-
   const candidates = new Map<string, NativeClipCandidate>();
-  for (const clip of catalog.clips) {
-    if (!clip || typeof clip.deviceName !== 'string') { eligibility.invalidMetadata++; continue; }
-    if (clip.networkId !== scope.networkId) { eligibility.wrongNetwork++; continue; }
-    if (!names.has(clip.deviceName)) { eligibility.otherName++; continue; }
-    const identity = nativeClipIdentity(scope, clip);
-    const captureTimeMs = parseBlinkOffsetTimestamp(clip.capturedAt);
+  for (const name of names) for (const { clip, captureTimeMs } of index.byName.get(name) ?? []) {
+    eligibility.otherName--;
+    const identity = clipKey(scope, clip, captureTimeMs);
     if (!identity || captureTimeMs === null || typeof clip.mediaUrl !== 'string' || !clip.mediaUrl.length || clip.mediaUrl.length > 8_192) {
       eligibility.invalidMetadata++; continue;
     }
     if (captureTimeMs < notBefore || captureTimeMs > notAfter) { eligibility.outsideWindow++; continue; }
     if (options.consumedClipIdentities?.has(identity)) { eligibility.consumed++; continue; }
     if (collisions.has(clip.clipId)) {
-      if (rejectConflicts) return { status: 'ambiguous', reason: 'conflicting-clip-identity' };
       eligibility.invalidMetadata++;
       continue;
     }

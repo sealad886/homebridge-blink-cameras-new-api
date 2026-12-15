@@ -37,6 +37,10 @@ export type BlinkMotionResult = {
   originalCreatedAt: string;
   timestampBasis: 'notification-created-at';
 } | {
+  status: 'press';
+  device: BlinkMotionDevice;
+  occurredAt: number;
+} | {
   status: 'ignored';
   reason: 'invalid-message' | 'unsupported-event' | 'foreign-scope' | 'unknown-device' | 'invalid-device-binding';
 };
@@ -81,11 +85,12 @@ export function parseBlinkOffsetTimestamp(value: unknown): number | null {
   return Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : null;
 }
 
-/**
- * Call only from the authenticated Blink push transport. This decodes the
- * APK61 cam2sm_motion data contract; it is neither a receiver nor a clip proof.
- * Target-to-device-kind mapping stays with the authoritative device resolver.
- */
+/** APK61 ProcessNotification dispatches this category/event to the doorbell handler. */
+export function isDoorbellPress(data: Readonly<Record<string, string>>): boolean {
+  return data.category?.toLowerCase() === 'media' && data.event_type?.toLowerCase() === 'button_press' && data.target === 'doorbell';
+}
+
+/** Decode authenticated APK61 motion and doorbell notifications against canonical device bindings. */
 export function decodeBlinkMotionMessage(message: BlinkMotionMessage, context: BlinkMotionContext): BlinkMotionResult {
   const ignored = (reason: Extract<BlinkMotionResult, { status: 'ignored' }>['reason']): BlinkMotionResult => ({ status: 'ignored', reason });
   if (!message || !identifier(message.persistentMessageId) || /\p{Cc}/u.test(message.persistentMessageId)
@@ -94,7 +99,8 @@ export function decodeBlinkMotionMessage(message: BlinkMotionMessage, context: B
   if (entries.length > 64 || entries.some(([, value]) => typeof value !== 'string' || value.length > 4_096)) return ignored('invalid-message');
   const data = message.data;
   const eventType = data.event_type?.toLowerCase() ?? '';
-  if (data.category?.toLowerCase() !== 'motion' || !['cam2sm_motion', 'cloud_motion'].includes(eventType)) return ignored('unsupported-event');
+  const press = isDoorbellPress(data);
+  if (!press && (data.category?.toLowerCase() !== 'motion' || !['cam2sm_motion', 'cloud_motion'].includes(eventType))) return ignored('unsupported-event');
   const networkId = data.network === undefined ? undefined : decodeRemoteId(data.network);
   const providerId = decodeRemoteId(data.camera);
   const occurredAt = parseBlinkOffsetTimestamp(data.created_at);
@@ -111,6 +117,7 @@ export function decodeBlinkMotionMessage(message: BlinkMotionMessage, context: B
   if (!device) return ignored('unknown-device');
   if (!isBlinkMotionDevice(device) || device.accountId !== context.accountId || (networkId !== undefined && device.networkId !== networkId)
     || device.providerId !== providerId || device.target !== data.target) return ignored('invalid-device-binding');
+  if (press) return { status: 'press', device: { ...device }, occurredAt };
   return {
     status: 'motion',
     device: { ...device },

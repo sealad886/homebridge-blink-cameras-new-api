@@ -196,7 +196,7 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
       controllerOptions.recording = {
         delegate: this.nativeRecording,
         options: { prebufferLength: 4000, mediaContainerConfiguration: { type: 0, fragmentLength: 4000 },
-          video: { type: 0, parameters: { profiles: [0, 1, 2], levels: [0, 1, 2] },
+          video: { type: 0, parameters: { profiles: [0, 1, 2], levels: [2] },
             resolutions: [[1920, 1080, 30], [1920, 1080, 15], [1280, 720, 30], [1280, 720, 15]] },
           audio: { codecs: [{ type: 0, audioChannels: 1, bitrateMode: 0, samplerate: [1, 2] }] } },
       };
@@ -270,8 +270,6 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
   protected abstract disableMotionApi(options?: RequestOptions): Promise<void>;
 
   getNativeRecordingDelegate(): NativeRecordingDelegate | undefined { return this.nativeRecording; }
-
-  getNativeClipLengthSeconds(): number | undefined { return this.device.clip_length; }
 
   private async refreshSnapshot(value: CharacteristicValue): Promise<void> {
     if (value !== true) {
