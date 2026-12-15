@@ -3,7 +3,14 @@ import { nativeRecordingDevicePolicy, resolveNativeRecordingConfig } from '../sr
 describe('native recording configuration', () => {
   it('defaults to delayed bounded jobs and a separate conservative catalog cooldown', () => {
     expect(resolveNativeRecordingConfig(undefined)).toEqual({ initialDelayMs: 60_000, retryIntervalMs: 5_000, maxRetries: 10,
-      matchToleranceMs: 15_000, catalogRefreshMs: 60_000, maxQueuedJobs: 128, maxJobAgeMs: 900_000, maxCachedBytes: 134_217_728 });
+      clipLookbackMs: 900_000, catalogRefreshMs: 60_000, maxQueuedJobs: 128, maxJobAgeMs: 900_000, maxCachedBytes: 134_217_728 });
+  });
+  it('inherits custom job age and uses explicit lookback without changing retry age', () => {
+    const legacy = { maxJobAgeSeconds: 600, matchToleranceSeconds: 'retired' };
+    expect(resolveNativeRecordingConfig(legacy)).toMatchObject({ clipLookbackMs: 600_000, maxJobAgeMs: 600_000 });
+    expect(resolveNativeRecordingConfig({ ...legacy, clipLookbackSeconds: 30 }))
+      .toMatchObject({ clipLookbackMs: 30_000, maxJobAgeMs: 600_000 });
+    expect(legacy).toEqual({ maxJobAgeSeconds: 600, matchToleranceSeconds: 'retired' });
   });
   it('applies configured units while rejecting unsafe/unbounded policy', () => {
     expect(resolveNativeRecordingConfig({ initialDelaySeconds: 10, retryIntervalSeconds: 2, maxRetries: 0, catalogRefreshSeconds: 90 }).catalogRefreshMs).toBe(90_000);

@@ -34,9 +34,9 @@ function convert(document) {
     if (!object(entry) || entry.platform !== 'BlinkCameras') return entry;
     summary.platforms++;
     let next = { ...entry };
-    const retire = key => {
-      delete next[key]; summary.retiredKeys++;
-      if (!summary.removedKeys.includes(key)) summary.removedKeys.push(key);
+    const retire = (key, settings = next, reportKey = key) => {
+      delete settings[key]; summary.retiredKeys++;
+      if (!summary.removedKeys.includes(reportKey)) summary.removedKeys.push(reportKey);
     };
     const issue = (code, severity = 'conflict') => {
       if (!issues.some(row => row.platformIndex === platformIndex && row.code === code)) {
@@ -91,6 +91,10 @@ function convert(document) {
       }
     }
     for (const key of OBSOLETE_RECORDING_KEYS) if (has(next, key)) retire(key);
+    if (object(next.nativeRecording) && has(next.nativeRecording, 'matchToleranceSeconds')) {
+      next.nativeRecording = { ...next.nativeRecording };
+      retire('matchToleranceSeconds', next.nativeRecording, 'nativeRecording.matchToleranceSeconds');
+    }
     if (JSON.stringify(next) !== JSON.stringify(entry)) { changed = true; summary.changedPlatforms++; }
     return next;
   });
@@ -195,6 +199,7 @@ function main(args) {
       + 'Removes retired FFmpeg/transport/talkback choices; maps ffmpegDebug to mediaDebug and AAC-ELD to Opus.\n'
       + 'Converts enableMotionPolling and verified hksvCameras selectors.\n'
       + 'Removes obsolete hksvSource and syncModuleRecording after backup; preserves live-view feed limits.\n'
+      + 'Removes nativeRecording.matchToleranceSeconds. An omitted clip lookback inherits the maximum job age.\n'
       + 'Does not contact Blink or restart Homebridge.\n');
     return 0;
   }

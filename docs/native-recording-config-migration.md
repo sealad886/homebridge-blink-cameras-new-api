@@ -9,7 +9,7 @@ and leaves each camera's current Blink preference unchanged. Before rolling
 back to 2.0.1, return **Minimum Catalog Refresh Interval** to at least 60
 seconds and review any saved overrides. The older version can apply them again.
 
-The plugin uses Blink motion push notifications and completed USB clips. Its
+The plugin uses Blink motion push notifications and completed saved clips. Its
 configuration exposes motion sensors globally or per camera and enables HomeKit
 Secure Video separately for each camera. The timing and cache controls are under
 `nativeRecording`.
@@ -17,6 +17,23 @@ Secure Video separately for each camera. The timing and cache controls are under
 Use the plugin's existing five-section settings editor. Motion exposure belongs
 to the camera settings; HomeKit recording selects the new per-camera policy.
 Homebridge Save and a child-bridge restart apply the reviewed configuration.
+
+## Upgrade to clip lookback
+
+Each discovery scan can collect multiple unseen saved clips from the notified
+camera, including other clips from its current Apple Home recording permission
+period. Review **Clip lookback (seconds)** in Recording settings before enabling
+recording. A blank lookback uses **Maximum Recording Job Age**, normally 900
+seconds. An explicit lookback sets how far before the scan starts to include
+clips. The job age still limits how long the bridge can work on an alert. Short
+lookbacks may miss clips when notifications or listings are delayed.
+
+The plugin accepts and ignores a saved `nativeRecording.matchToleranceSeconds`
+value and logs one migration notice on startup. To remove the obsolete setting
+from disk, use the optional preview and apply procedure below or delete that
+field in JSON Config. Keep current discovery delays, retry limits, cache limits,
+and per-camera choices. Set a lookback only if you want a different window from
+the inherited job age.
 
 ## Installation and one-time conversion
 
@@ -130,12 +147,14 @@ needs no conversion.
   map `audio.codec: "aac-eld"` to `"opus"`.
 - Copy boolean `enableMotionPolling` to `exposeMotionDetected` only if the latter
   is absent, then remove `enableMotionPolling`.
+- Optionally remove `nativeRecording.matchToleranceSeconds`. Keep any explicit
+  `nativeRecording.clipLookbackSeconds`.
 - Intermediate beta users must also apply the recording mappings in this guide. Review conflicting camera aliases manually; do not
   guess identity or discard unresolved journal evidence.
 
 Save the converted configuration, restart the Blink child bridge and verify it.
-The plugin and settings editor intentionally reject retired keys instead of
-interpreting them indefinitely at runtime.
+Complete the required conversions before restarting or saving in the settings
+editor. Removing the retired tolerance is optional.
 
 ## Preview and apply native recording settings
 
@@ -188,8 +207,9 @@ settings, credentials, and unknown fields are preserved.
 | --- | --- |
 | `enableMotionPolling` boolean | `exposeMotionDetected`, only when the new value is absent; remove the old key |
 | Top-level `hksvCameras: string[]` | Merge `homeKitSecureVideo: true` into an exactly matching `deviceSettingOverrides` row, or append a row with that selector; remove `hksvCameras` |
-| `hksvSource` | Remove the obsolete live-feed/saved-clips source selection; the redesign uses completed USB motion clips |
+| `hksvSource` | Remove the obsolete live-feed/saved-clips source selection. The plugin uses completed saved clips. |
 | `syncModuleRecording` | Remove obsolete module-specific source and recurring clip-polling overrides |
+| `nativeRecording.matchToleranceSeconds` | Remove the obsolete field and preserve the rest of `nativeRecording`. A blank lookback inherits `maxJobAgeSeconds`. |
 
 The valid `syncModuleFeedLimits` setting is preserved. It limits explicit live
 viewing through the existing secure-media admission owner; it does not schedule
@@ -260,14 +280,14 @@ defaults validated by `src/native-recording-config.ts`:
 | `initialDelaySeconds` | 60 | 0–3600 |
 | `retryIntervalSeconds` | 5 | 1–300 |
 | `maxRetries` | 10 | 0–100 |
-| `matchToleranceSeconds` | 15 | 0–300 |
+| `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | 1–86400 |
 | `catalogRefreshSeconds` | 60 | 0–3600 in the 2.0.2 beta, 60–3600 on stable 2.0.1 |
 | `maxQueuedJobs` | 128 | 1–1024 |
 | `maxJobAgeSeconds` | 900 | 1–86400 |
 | `maxCachedBytes` | 134217728 | 33554432–1073741824 |
 
 All fields are integers. Maximum job age must be greater than the initial delay, leaving a nonempty
-ordinary acquisition window before expiry. Missing clip retries share completed
+ordinary acquisition window before expiry. Discovery retries share completed
 catalogs and respect the catalog refresh interval. In the beta, zero removes routine catalog
 spacing. Provider refusal and busy-command cooldowns still apply. An unknown
 remote command outcome retains uncertainty within the bounded local lease
@@ -277,7 +297,7 @@ configuration. Migration does not grant Apple Home recording permission or arm
 Blink.
 
 For each recording camera, arm Blink and enable camera motion detection, then
-confirm a new native Local Storage clip plays in the Blink app. In Apple Home,
+confirm a new clip plays in the Blink app. In Apple Home,
 open the camera tile and **Settings → Recording Options**. Set **When Home** and
 **When Away** separately to **Stream & Allow Recording** for the modes where you
 want recordings. Check the currently active mode; **Stream** alone does not allow

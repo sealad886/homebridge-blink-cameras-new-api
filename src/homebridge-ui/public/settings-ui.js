@@ -30,6 +30,7 @@
     let inventoryFailed = false;
     let accountReady = false;
     let sequence = 0;
+    let clipWindow;
     let dismissHelp = () => {};
     root.addEventListener?.('keydown', event => { if (event.key === 'Escape' && dismissHelp()) event.stopPropagation(); });
     const draft = new Draft(blocks, {
@@ -205,10 +206,11 @@
       parent.append(card);
     }
     function renderRecording(parent) {
-      parent.append(el('p', 'Offer completed Blink USB motion clips to HomeKit Secure Video. Apple Home manages recording permission, audio and iCloud retention.'));
+      parent.append(el('p', 'Offer saved Blink clips to HomeKit Secure Video. Apple Home manages recording permission, audio, and iCloud retention.'));
       const checklist = el('ol', undefined, 'blink-checklist');
-      ['Select cameras here, then Save and restart the Blink child bridge.', 'In Apple Home → camera Settings → Recording Options, check When Home and When Away separately. Choose Stream & Allow Recording for each mode you want; use Any Motion for the first test and review Record Audio.', 'Keep Blink armed, camera motion enabled and native Sync Module USB clips playable. A connected Apple home hub and eligible iCloud+ plan are required.'].forEach(text => checklist.append(el('li', text)));
-      parent.append(checklist, el('p', 'Motion notifications schedule a clip check using the timing below. No continuous camera feed or idle storage preparation is started. Home receives each saved clip after it is downloaded and prepared, so its timeline time can differ from native capture time.', 'blink-help'));
+      ['Select cameras here, then Save and restart the Blink child bridge.', 'In Apple Home → camera Settings → Recording Options, check When Home and When Away separately. Choose Stream & Allow Recording for each mode you want, use Any Motion for the first test, and review Record Audio.', 'Keep Blink armed, enable camera motion, and verify that saved clips play in the Blink app. A connected Apple home hub and eligible iCloud+ plan are required.'].forEach(text => checklist.append(el('li', text)));
+      clipWindow = el('p', undefined, 'blink-help');
+      parent.append(checklist, clipWindow, el('p', 'Home receives each saved clip after download and preparation, so its timeline time can differ from Blink capture time.', 'blink-help'));
       inventoryTools(parent);
       if (inventory) {
         cameras().forEach(camera => {
@@ -282,6 +284,7 @@
     }
     function render() {
       fields.replaceChildren(); sequence = 0;
+      clipWindow = undefined;
       title.textContent = sections[active].title;
       connection.hidden = active !== 0;
       accountDetails.hidden = active !== sections.length - 1;
@@ -300,6 +303,15 @@
       refreshState(draft.state);
     }
     function refreshState(state) {
+      if (clipWindow) {
+        const config = draft.config.nativeRecording;
+        const lookback = properties.nativeRecording.properties.clipLookbackSeconds;
+        const explicit = config?.clipLookbackSeconds !== undefined;
+        const seconds = explicit ? config.clipLookbackSeconds : config?.maxJobAgeSeconds ?? properties.nativeRecording.properties.maxJobAgeSeconds.default;
+        const scope = 'A motion notification can collect multiple unseen saved clips from that camera during its current recording permission period, including manually saved clips.';
+        clipWindow.textContent = Number.isSafeInteger(seconds) && seconds >= lookback.minimum && seconds <= lookback.maximum
+          ? `${scope} The clip lookback is ${seconds} seconds${explicit ? '' : ' (inherited from Maximum Recording Job Age)'}.` : scope;
+      }
       status.dataset.state = state.error || state.errors.length ? 'error' : state.dirty ? 'dirty' : state.pending || state.accountAction ? 'pending' : 'clean';
       status.textContent = state.accountAction ? 'Account action in progress. Settings are temporarily unavailable.' : state.pending ? 'Checking changes…'
         : state.error ? 'Settings could not be validated or staged. Retry before saving.'

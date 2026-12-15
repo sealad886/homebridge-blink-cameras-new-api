@@ -433,6 +433,27 @@ it('edits nested native recording bounds without creating empty camera selector 
   expect(editor.draft.config).not.toHaveProperty('deviceSettingOverrides');
 });
 
+it('shows the effective lookback and lets users override or restore inheritance without rewriting legacy values', async () => {
+  const nativeRecording = { maxJobAgeSeconds: 600, matchToleranceSeconds: 15, extension: 'kept' };
+  const { editor, elements, homebridge } = mount({ nativeRecording });
+  editor.setAccountReady(true); await tick(); await editor.draft.flush(); editor.showSection(2);
+  const fields = elements.get('sectionFields')!;
+  const settings = fields.querySelectorAll('[data-setting]');
+  const lookback = settings.find(input => input.dataset.setting === 'nativeRecording/clipLookbackSeconds')!;
+  const showsLookback = (text: string) => fields.querySelectorAll('p').some(line => line.textContent.includes(text));
+  expect(settings.some(input => input.dataset.setting === 'nativeRecording/matchToleranceSeconds')).toBe(false);
+  expect(lookback.value).toBe('');
+  expect(showsLookback('600 seconds (inherited')).toBe(true);
+  expect(homebridge.updatePluginConfig).not.toHaveBeenCalled();
+  editor.draft.set('name', 'Updated Blink'); await editor.draft.flush();
+  expect(homebridge.updatePluginConfig.mock.calls.at(-1)![0][0].nativeRecording).toEqual(nativeRecording);
+  lookback.value = '30'; lookback.handlers.input(); await editor.draft.flush();
+  expect(showsLookback('The clip lookback is 30 seconds.')).toBe(true);
+  expect(homebridge.updatePluginConfig.mock.calls.at(-1)![0][0].nativeRecording).toEqual({ ...nativeRecording, clipLookbackSeconds: 30 });
+  lookback.value = ''; lookback.handlers.input(); await editor.draft.flush();
+  expect(showsLookback('600 seconds (inherited')).toBe(true);
+  expect(homebridge.updatePluginConfig.mock.calls.at(-1)![0][0].nativeRecording).toEqual(nativeRecording);
+});
 
 it('changes per-camera motion exposure independently of HSV and preserves inheritance', async () => {
   const { editor, elements } = mount({ exposeMotionDetected: false,

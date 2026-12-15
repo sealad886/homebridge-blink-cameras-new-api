@@ -81,6 +81,22 @@ describe('full settings draft validation', () => {
     expect(config).toEqual(before);
   });
 
+  it('warns about a short lookback without blocking save or changing inherited or explicit limits', () => {
+    const recording = { maxJobAgeSeconds: 600, matchToleranceSeconds: 'retired' };
+    const inherited = validator.validate({ revision: 1, config: { name: 'Blink', nativeRecording: recording } });
+    expect(inherited).toMatchObject({ valid: true, warnings: [] });
+    for (const delays of [{ initialDelaySeconds: 60, catalogRefreshSeconds: 0 },
+      { initialDelaySeconds: 0, catalogRefreshSeconds: 60 }]) {
+      const nativeRecording = { ...recording, ...delays, clipLookbackSeconds: 30 };
+      const result = validator.validate({ revision: 1, config: { name: 'Blink', nativeRecording } });
+      expect(result).toMatchObject({ valid: true, warnings: [
+        { path: '/nativeRecording/clipLookbackSeconds', code: 'short_clip_lookback' },
+      ] });
+      expect(nativeRecording).toEqual({ ...recording, ...delays, clipLookbackSeconds: 30 });
+    }
+    expect(recording).toEqual({ maxJobAgeSeconds: 600, matchToleranceSeconds: 'retired' });
+  });
+
   it('shows the native migration path for old motion/recording settings', () => {
     const result = validator.validate({ revision: 1, config: { name: 'Blink', enableMotionPolling: false, hksvCameras: ['camera:1'] } });
     expect(result.valid).toBe(false);

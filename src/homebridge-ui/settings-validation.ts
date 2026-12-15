@@ -46,8 +46,13 @@ export class SettingsValidator {
         message: 'Run scripts/migrate-native-recording-config.cjs with the explicit config path to preview, then repeat with --apply.' });
     }
     if (!result.errors.some(error => error.path.startsWith('/nativeRecording'))) {
-      try { resolveNativeRecordingConfig(config.nativeRecording as Parameters<typeof resolveNativeRecordingConfig>[0]); }
-      catch (error) {
+      try {
+        const recording = resolveNativeRecordingConfig(config.nativeRecording as Parameters<typeof resolveNativeRecordingConfig>[0]);
+        if (recording.clipLookbackMs < Math.max(recording.initialDelayMs, recording.catalogRefreshMs)) {
+          result.warnings.push({ path: '/nativeRecording/clipLookbackSeconds', code: 'short_clip_lookback',
+            message: 'Clip lookback is shorter than the initial discovery delay or routine catalog interval. Delayed notifications or listings may cause saved clips to be missed.' });
+        }
+      } catch (error) {
         const field = error instanceof Error ? /nativeRecording\.([A-Za-z]+)/.exec(error.message)?.[1] : undefined;
         result.errors.push({ path: `/nativeRecording${field ? `/${field}` : ''}`, code: 'native_recording',
           message: 'Use valid native recording limits; maximum job age must exceed the initial delay.' });
@@ -106,7 +111,7 @@ export class SettingsValidator {
               : 'This saved camera setting is not in current discovery and is preserved.' });
         else if (row.homeKitSecureVideo === true && matches[0].moduleAssociation.state !== 'unique') {
           result.warnings.push({ path: `/deviceSettingOverrides/${index}/homeKitSecureVideo`, code: 'storage_association',
-            message: 'Automatic native recording needs one unambiguous Sync Module association for this camera.' });
+            message: 'USB clip recording needs one unambiguous Sync Module association for this camera.' });
         }
       });
     }
