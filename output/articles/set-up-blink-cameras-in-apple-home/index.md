@@ -9,9 +9,8 @@ in the camera's saved timeline.
 
 **Last reviewed** 14 December 2026
 
-This guide covers `2.1.0-rc.0`. Homebridge installs stable `2.0.1` by
-default. To test the candidate, select `2.1.0-rc.0` in Homebridge when
-available. If you are upgrading from `2.0.1`, keep your pairings and review the
+This guide covers stable `2.1.0`. If you are upgrading from `2.0.1`, keep your
+pairings and review the
 [upgrade notes](../../../docs/native-recording-config-migration.md#upgrade-to-clip-lookback).
 See the [changelog](../../../CHANGELOG.md) for version-specific changes.
 The screenshots use synthetic camera data.

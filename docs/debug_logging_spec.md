@@ -25,7 +25,7 @@ global logging is unnecessary for these messages.
 
 | Message | Interpretation |
 | --- | --- |
-| `Blink network unavailable during startup` | Version 2.1.0-rc.0 retries discovery using the stored session. |
+| `Blink network unavailable during startup` | Version 2.1.0 retries discovery using the stored session. |
 | `Blink polling degraded` | The first failed status check starts a count. The warning includes a redacted category such as `dns`, `timeout`, or `socket`. |
 | `Blink outage confirmed` | Blink is unavailable in Home. Ordinary polling confirms a fault after three consecutive failures. Startup or an explicit retry can report a fault sooner. |
 | `Blink outage recovered` | The connection recovered. The message includes elapsed time and a poll failure count, which can be zero after a startup fault. |

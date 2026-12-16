@@ -311,7 +311,7 @@ can continue. Home controls retention after the plugin offers a recording.
 | `retryIntervalSeconds` | `5` | Integer 1–300. Delay before another eligible discovery or local preparation attempt. |
 | `maxRetries` | `10` | Integer 0–100. Retry ceiling. Set to zero for one discovery attempt. Late-listing follow-up is capped at one even with a larger budget. |
 | `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | Optional integer 1–86400. How far before each scan's start to include unseen saved clips. |
-| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and for the account's experimental cloud route. Integer 0–3600 in 2.1.0-rc.0. Stable 2.0.1 requires 60–3600. |
+| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and for the account's experimental cloud route. Integer 0–3600 in 2.1.0. Version 2.0.1 requires 60–3600. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Limits discovery work from the alert and queue delay from download admission before delivery. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |

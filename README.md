@@ -30,8 +30,7 @@ Secure Video. Recording is optional and off by default.
    from **Local Storage** in Blink. Enable recording for that camera in both
    the plugin and Apple Home, then test a new event.
 
-**Release channels** · Stable remains **2.0.1**. These guides cover
-**2.1.0-rc.0**, which collects eligible unseen Blink clips on each camera's
+**Stable release** · **2.1.0** collects eligible unseen Blink clips on each camera's
 motion-triggered scan, corrects gray HomeKit recording playback caused by
 encoder timing, and retries discovery after startup network failures. For
 upgrade details, see the [changelog](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/CHANGELOG.md).
@@ -149,11 +148,10 @@ You can also update with the Homebridge service command:
 hb-service add @sealad886/homebridge-blink-cameras-new-api
 ```
 
-To test the release candidate, select `2.1.0-rc.0` in Homebridge UI when
-available, or use the exact registry version:
+To install stable version `2.1.0` explicitly, use the exact registry version:
 
 ```sh
-hb-service add @sealad886/homebridge-blink-cameras-new-api@2.1.0-rc.0
+hb-service add @sealad886/homebridge-blink-cameras-new-api@2.1.0
 ```
 
 An unversioned install selects stable.
