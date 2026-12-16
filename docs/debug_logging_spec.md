@@ -25,8 +25,8 @@ global logging is unnecessary for these messages.
 
 | Message | Interpretation |
 | --- | --- |
-| `Blink network unavailable during startup` | The 2.0.2 beta will retry discovery using the stored session. |
-| `Blink polling degraded` | The first failed status check starts a count. From 2.0.2-beta.1, the warning includes a redacted category such as `dns`, `timeout`, or `socket`. |
+| `Blink network unavailable during startup` | Version 2.1.0-rc.0 retries discovery using the stored session. |
+| `Blink polling degraded` | The first failed status check starts a count. The warning includes a redacted category such as `dns`, `timeout`, or `socket`. |
 | `Blink outage confirmed` | Blink is unavailable in Home. Ordinary polling confirms a fault after three consecutive failures. Startup or an explicit retry can report a fault sooner. |
 | `Blink outage recovered` | The connection recovered. The message includes elapsed time and a poll failure count, which can be zero after a startup fault. |
 
@@ -165,7 +165,9 @@ conversion failures from missing clips and Home recording policy suppression.
 An offer means a prepared clip is available. `home-transfer-finished` and
 `final-fragment=true` mark the delegate's final fragment yield to HAP. HAP can
 still be sending chunks. `home-transport-acknowledged` records the hub's
-acknowledgment. Confirm playback and iCloud retention separately in Apple Home.
+acknowledgment when received. A normal close can come before the final fragment,
+and Home can save a clip without sending an acknowledgment. Confirm playback
+and retention in Apple Home.
 For example, `reason=no-ready-offer` explains a rejected request,
 `reason=hap-close-cancelled` records a HAP close, and `reason=ack-wait-expired`
 means the plugin's own fallback timer expired. Blink clips remain saved footage

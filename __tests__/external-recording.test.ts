@@ -640,6 +640,12 @@ media.each([
       const prepared = await prepareNativeRecording({ filePath: file, expectedBytes: source.length, expectedSha256: createHash('sha256').update(source).digest('hex') },
         selected, true, new globalThis.AbortController().signal, { ffmpegPath: ffmpeg!, memory, admit: work => work() });
       try {
+        const encoder = jest.mocked(spawnExternalFfmpeg).mock.calls.find(([, args]) => args.includes('libx264'))![1];
+        const flag = (name: string) => encoder[encoder.indexOf(name) + 1];
+        expect(flag('-preset')).toBe(profile === 0 ? 'ultrafast' : 'superfast');
+        expect(flag('-b:v')).toBe(String(selected.videoCodec.parameters.bitRate * 1000));
+        expect(flag('-profile:a')).toBe('aac_low');
+        expect(flag('-b:a')).toBe(String(selected.audioCodec.bitrate * 1000));
         expect(prepared.durationMs).toBeCloseTo(sourceRate === '15000/1001' ? 1001 : 1000, 2);
         expect(prepared.recovery).toBeUndefined();
         const avc = prepared.initialization.indexOf('avcC');

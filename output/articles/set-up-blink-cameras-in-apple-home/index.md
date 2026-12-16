@@ -9,15 +9,18 @@ in the camera's saved timeline.
 
 **Last reviewed** 14 December 2026
 
-For a new setup, use the stable release, `2.0.1`. The `2.0.2-beta.3` prerelease
-updates the guides and has the same plugin behavior as `2.0.2-beta.2`.
+This guide covers `2.1.0-rc.0`. Homebridge installs stable `2.0.1` by
+default. To test the candidate, select `2.1.0-rc.0` in Homebridge when
+available. If you are upgrading from `2.0.1`, keep your pairings and review the
+[upgrade notes](../../../docs/native-recording-config-migration.md#upgrade-to-clip-lookback).
 See the [changelog](../../../CHANGELOG.md) for version-specific changes.
 The screenshots use synthetic camera data.
 
 HomeKit recording is off by default. It offers completed native Blink USB
 clips to Apple Home after download and preparation. Open and play the saved
-event in Home to confirm recording. Two-way talk and automatic Blink doorbell
-ring delivery remain unavailable.
+event in Home to confirm recording. A fresh, authenticated Blink doorbell press
+sends a single-press event to Apple Home even when public motion or recording
+is disabled. Two-way talk remains unavailable.
 
 ## 1. Check your installation
 
@@ -98,7 +101,7 @@ existing pairings so recordings appear under the camera you already use.
 ## 4. Verify live video, audio, and snapshots
 
 Open **Live viewing & sound**. Live viewing and camera audio are enabled by
-default. Keep **Current quality (Home chooses)** for your first check. Save and
+default. Keep **Automatic (Home chooses)** for your first check. Save and
 restart after changes.
 
 ![Live viewing and sound settings with synthetic viewing, quality and audio choices](images/live-viewing-sound.png)
@@ -136,8 +139,11 @@ that camera. The first lookup is eligible 60 seconds after the alert by default.
 Catalog spacing, queueing, and retries can add time. Allow more time for the
 clip to download, prepare, and appear in Home.
 
-Starting with `2.0.2-beta.2`, the plugin matches clip and alert times without
-changing the camera's notification timing in Blink. See the
+Each scan can collect several eligible unseen clips during the current Home
+recording permission period, including clips captured before the alert.
+**Clip lookback (seconds)** defaults to the maximum job age, normally 900
+seconds. Early and normal Blink alerts can both schedule a scan. The plugin
+uses your current Blink notification preference. See the
 [clip matching and scheduling reference](../../../docs/configuration.md#clip-matching-and-scheduling)
 for the timing controls and retry limits.
 

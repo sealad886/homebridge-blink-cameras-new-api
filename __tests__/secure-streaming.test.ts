@@ -24,7 +24,8 @@ jest.mock('node:dgram', () => {
     address: () => ({ port: port++ }), close: (callback?: () => void) => callback?.() }) };
 });
 
-function setup(audio = false, outputQuality: OutputQualityProfile = 'auto', beforeLiveview?: () => Promise<void>) {
+function setup(audio = false, outputQuality: OutputQualityProfile = 'auto', beforeLiveview?: () => Promise<void>,
+  config?: BlinkCameraStreamingConfigInput) {
   let closed!: () => void;
   const whenClosed = new Promise<void>(resolve => { closed = resolve; });
   const native: OwnedMediaSession = { whenClosed, failed: false,
@@ -44,7 +45,8 @@ function setup(audio = false, outputQuality: OutputQualityProfile = 'auto', befo
     continueCommand: jest.fn(async () => ({})) };
   const log = jest.fn(); const observed = jest.fn();
   const source = new BlinkCameraSource(api as unknown as BlinkApi, createHap() as unknown as HAP, 1, 2, 'camera', 'serial',
-    () => undefined, () => true, log, { audio: { enabled: audio }, video: { outputQuality } }, log, beforeLiveview, observed);
+    () => undefined, () => true, log, { audio: { enabled: audio, ...config?.audio }, video: { outputQuality, ...config?.video } },
+    log, beforeLiveview, observed);
   const request = { sessionID: 'secure-generation', targetAddress: '192.168.1.5', addressVersion: 'ipv4',
     video: { port: 5000, srtpCryptoSuite: 0, srtp_key: Buffer.alloc(16, 7), srtp_salt: Buffer.alloc(14, 9) },
     audio: { port: 5002, srtpCryptoSuite: 0, srtp_key: Buffer.alloc(16, 3), srtp_salt: Buffer.alloc(14, 5) } } as unknown as PrepareStreamRequest;
@@ -208,12 +210,28 @@ test.each(['OPUS', 'PCMA', 'PCMU'] as const)('%s selection carries only private 
     const options = (createOwnedMediaSession as jest.Mock).mock.calls[0][0];
     expect(options.audio.codec).toBe(selected.toLowerCase());
     expect(options.audio.rate).toBe(selected === 'OPUS' ? 16000 : 8000);
+    expect(options.audio.bitrate).toBe(selected === 'OPUS' ? 32000 : 64000);
     expect(options.audio.output.key).toEqual(Buffer.alloc(16, 3));
     expect(options.audio.output.salt).toEqual(Buffer.alloc(14, 5));
     expect(options.audio.packetTime).toBe(selected === 'OPUS' ? 20 : undefined);
     expect(spawn).not.toHaveBeenCalled();
   } finally { await f.stop(); }
 });
+test.each([[48, 48000, 1200, 900000], [0, 24000, 600, 600000]] as const)(
+  'uses negotiated Opus rate %d or the configured fallback and caps the requested video rate',
+  async (audioRequest, audioBitrate, videoRequest, videoBitrate) => {
+    jest.clearAllMocks();
+    const f = setup(true, '360p15', undefined, { audio: { bitrate: 24 }, video: { maxBitrate: 900, softwarePreset: 'ultrafast' } });
+    f.start.audio.max_bit_rate = audioRequest;
+    f.start.video.max_bit_rate = videoRequest;
+    try {
+      await f.prepare(); expect(await f.run()).toBeUndefined();
+      expect(createOwnedMediaSession).toHaveBeenCalledWith(expect.objectContaining({
+        audio: expect.objectContaining({ bitrate: audioBitrate }),
+        video: expect.objectContaining({ bitrate: videoBitrate, softwarePreset: 'ultrafast' }),
+      }), expect.anything());
+    } finally { await f.stop(); }
+  });
 test('unsupported crypto and audio channel selections acquire no vendor capability', async () => {
   for (const invalid of ['crypto', 'channels'] as const) {
     jest.clearAllMocks(); const f = setup(true);

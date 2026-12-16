@@ -47,8 +47,9 @@ export function liveFfmpegArguments(options: ExternalLiveCodecOptions): string[]
     '-g', String(v.fps * 2), '-x264-params', 'scenecut=0:repeat-headers=1:annexb=1', '-frames:v', String(v.maxFrames),
     '-enc_time_base:v', '1/90000', '-fps_mode:v', 'passthrough',
     ...(a ? ['-c:a', { opus: 'libopus', pcma: 'pcm_alaw', pcmu: 'pcm_mulaw' }[a.codec], '-threads:a', '1', '-ar', String(a.rate), '-ac', '1',
-      '-b:a', String(a.bitrate), '-af', `aresample=${a.rate}:async=0${a.codec === 'opus' ? '' : `,asetnsamples=n=${a.rate / 50}:p=0`}`,
-      ...(a.codec === 'opus' ? ['-frame_duration', String(a.packetTime ?? 20), ...(v.softwarePreset === 'ultrafast' ? ['-compression_level', '3'] : [])] : [])] : []),
+      '-af', `aresample=${a.rate}:async=0${a.codec === 'opus' ? '' : `,asetnsamples=n=${a.rate / 50}:p=0`}`,
+      ...(a.codec === 'opus' ? ['-b:a', String(a.bitrate), '-frame_duration', String(a.packetTime ?? 20),
+        ...(v.softwarePreset === 'ultrafast' ? ['-compression_level', '3'] : [])] : [])] : []),
     // Release prior packet metadata before writing the next payload. A positive
     // one-microsecond interleave bound retains at most one packet per stream.
     // No source audio means an empty audio-only slave, which FFmpeg cannot open.

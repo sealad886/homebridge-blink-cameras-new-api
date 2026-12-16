@@ -57,20 +57,20 @@ flowchart TB
 The plugin owns its authenticated push receiver. You do not need a Firebase
 console project or a phone's notification token. Public motion, doorbell press
 alerts, and recording are independent and use the shared receiver.
-The current source sends a fresh authenticated Blink press to the existing
+The plugin sends a fresh authenticated Blink press to the existing
 Doorbell service even when the public motion sensor is hidden. The press path
 doesn't start clip discovery. Normal status polling runs independently.
 
 For USB recording, confirm a fresh clip plays in Blink's **Local Storage** list
 before testing Home delivery. Daily Cloud Clip Backup uses a separate storage
-workflow. The current source also has an experimental cloud route for
+workflow. The plugin also has an experimental cloud route for
 qualified motion notifications. Live Blink cloud compatibility has yet to be
 demonstrated.
 
 ## Understand the delay
 
 Each authenticated motion notification schedules a bounded check for its camera.
-The first lookup is normally eligible after 60 seconds. The current source
+The first lookup is normally eligible after 60 seconds. The scan
 collects unseen videos within **Clip lookback (seconds)** and the active
 recording permission period. One scan can collect multiple saved videos,
 including manually saved clips. A scan with no eligible clips or only older
@@ -84,7 +84,8 @@ pre-event recording or arbitrary historical insertion.
 
 ## How recording queues handle overlapping motion
 
-Since stable 2.0.1, each camera can catch up on earlier eligible clips.
+A scan includes eligible unseen clips from the current recording permission
+period, including those captured before the alert.
 
 ![Corner queues C3 during its C1 transfer, sends C1, C2, and C3 in sequence, and overlaps with Entry’s E1 transfer.](assets/blink-homekit-clip-queues.png)
 
@@ -135,9 +136,8 @@ to locate the last completed step.
 ## Know the current limits
 
 - Two-way talk remains unavailable.
-- Saved Home playback was observed for two tested cameras with the 1.1.0 codec
-  backend. The current recording pilot uses plugin-level fixtures for discovery,
-  media preparation, and Home transport.
+- During development, saved Local Storage clips played in Home on two test
+  cameras using the external FFmpeg backend. The experimental cloud route has fixture coverage only.
 - Blink capture gaps, unsupported catalog rows, expiry, resource limits, and
   Home's retention decisions can prevent a saved Home copy.
 - Blink's private interfaces can change. Current live-account evidence is limited

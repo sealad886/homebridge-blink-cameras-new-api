@@ -24,7 +24,7 @@ state. Repeated requests join the same recovery attempt. Both accessories retain
 their identities after recovery; no re-pairing is needed.
 
 **If the router or Wi-Fi was offline**, first check the Homebridge host's
-connection. The 2.0.2 beta retries discovery after a startup network failure.
+connection. Version 2.1.0-rc.0 retries discovery after a startup network failure.
 During normal operation, a single `Blink polling degraded` warning marks the
 first failed status check. A successful check clears the count. Only a
 confirmed outage produces a recovery message. See [polling diagnostics](debug_logging_spec.md#status-polling-and-recovery)
@@ -98,9 +98,18 @@ private when sharing results.
 | Clip plays in Blink | Find the motion event and `catalog-requested` or a reused catalog in the plugin log. Check the camera, timestamps, and permissions below. |
 | `downloaded` | The source reached Homebridge. Check preparation and FFmpeg diagnostics. |
 | `offered` | The plugin published the local clip. A hub request can start transport. If the offer expires or closes, the plugin advances the queue. |
-| Transfer acknowledged | The hub acknowledged transport. To check Home retention separately, open the saved event and let playback advance. Look near delivery time as well as capture time. |
+| Final fragment logged or stream closed | Check the camera's timeline around both Blink capture time and Home delivery time. If a saved event appears, open it and let playback advance. If none appears, check the logs and recording options below. |
 
-In the current source, a scan with only pre-alert videos or no eligible videos
+If no saved event appears, look for `home-*` entries for that clip in the
+Homebridge log. Inspect the `reason=` value when present. For example,
+`hap-close-cancelled` reports a cancelled stream, and `ack-wait-expired` means
+the plugin stopped waiting for the hub's acknowledgment. These transport
+outcomes leave retention unknown. Follow the
+[recording lifecycle diagnostics](debug_logging_spec.md#push-and-homekit-secure-video-lifecycle),
+check **Recording Options** for the active Home or Away mode, then test a
+fresh motion event with **Any Motion**.
+
+A scan with only pre-alert videos or no eligible videos
 can schedule one follow-up within the configured limits. Keep the normal
 catalog interval while investigating. The experimental cloud route requires
 eligible `cloud_motion` notifications and scoped video metadata. If a cloud

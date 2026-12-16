@@ -2,12 +2,11 @@
 
 [Documentation home](https://sealad886.github.io/homebridge-blink-cameras-new-api/) · [How it works](https://sealad886.github.io/homebridge-blink-cameras-new-api/how-it-works/) · [Troubleshooting](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/)
 
-**Moving from stable 2.0.1 to 2.0.2-beta.2 or later in this beta series?**
-Keep your existing camera pairings and settings. The plugin ignores older
-notification timing overrides
-and leaves each camera's current Blink preference unchanged. Before rolling
-back to 2.0.1, return **Minimum Catalog Refresh Interval** to at least 60
-seconds and review any saved overrides. The older version can apply them again.
+**Upgrading from 2.0.1 to the 2.1.0 release candidate?** Use Homebridge package management and
+keep your camera pairings and settings. The plugin ignores older notification
+timing overrides and uses each camera's current Blink preference. Before rolling
+back to 2.0.1, set **Minimum Catalog Refresh Interval** to at least 60 seconds
+and review any saved notification overrides that the older version can apply.
 
 The plugin uses Blink motion push notifications and completed saved clips. Its
 configuration exposes motion sensors globally or per camera and enables HomeKit
@@ -281,7 +280,7 @@ defaults validated by `src/native-recording-config.ts`:
 | `retryIntervalSeconds` | 5 | 1–300 |
 | `maxRetries` | 10 | 0–100 |
 | `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | 1–86400 |
-| `catalogRefreshSeconds` | 60 | 0–3600 in the 2.0.2 beta, 60–3600 on stable 2.0.1 |
+| `catalogRefreshSeconds` | 60 | 0–3600 in 2.1.0-rc.0, 60–3600 in 2.0.1 |
 | `maxQueuedJobs` | 128 | 1–1024 |
 | `maxJobAgeSeconds` | 900 | 1–86400 |
 | `maxCachedBytes` | 134217728 | 33554432–1073741824 |

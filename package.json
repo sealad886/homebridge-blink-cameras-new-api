@@ -1,7 +1,7 @@
 {
     "name": "@sealad886/homebridge-blink-cameras-new-api",
     "displayName": "Homebridge Blink Cameras (New API)",
-    "version": "2.0.2-beta.3",
+    "version": "2.1.0-rc.0",
     "description": "Bring Blink cameras into Apple Home with Homebridge for live video, motion alerts, and optional HomeKit Secure Video from saved Blink clips.",
     "author": {
         "name": "sealad886",

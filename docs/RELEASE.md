@@ -268,17 +268,27 @@ Verify the running package version, authentication, discovery, and accessory set
 
 Alpha requires snapshots, bounded live streams, normal/debug log inspection, and
 repeated child-bridge restarts. Beta additionally requires private hosted sign-in,
-logout/relogin, offline/recovery acceptance, at least 24 hours and one natural
-refresh. RC requires a feature freeze, current automated/review gates, physical
-critical paths and two successful natural token refreshes on the accepted runtime.
-There is no fixed RC soak period. Observe for long enough to exercise the changed
-behavior, normal refresh/recovery, and relevant failure boundaries; record the
-actual interval and results rather than treating elapsed time as a pass.
+logout/relogin, offline/recovery acceptance, and at least 24 hours of observation.
+RC requires a feature freeze, current automated and review gates, and physical
+critical paths. There is no fixed RC soak period. Observe long enough to exercise
+the changed behavior and relevant failure boundaries. Record the actual interval
+and results.
 A runtime correction requires targeted regression and physical checks of the
 affected behavior, except for the HKSV checks below. Reuse earlier evidence only
 for demonstrably unchanged paths and identify its source, configuration, and
-limitations. Keep corruption and
-hostile-token tests isolated.
+limitations. Keep corruption and hostile-token tests isolated.
+
+Require natural token refresh evidence when the release changes
+authentication or session refresh behavior, or changes dependencies,
+configuration, or persisted state that can affect it. Compare against a release
+with accepted evidence for that path. If the impact is unclear, require the
+refresh evidence. When required, verify one successful natural refresh on beta,
+two on RC, and one during stable observation. Earlier refresh results can count
+when the relevant code, dependencies, configuration, and state are equivalent.
+Record the trigger, timestamp, and outcome without credentials. When the path
+is unchanged, record the baseline and scope comparison in the release PR and
+verify normal authentication and other affected behavior through the usual
+smoke checks.
 
 HomeKit Secure Video release acceptance is plugin-level. Use fixtures for
 bounded provider calls, saved-clip selection, media preparation, privacy,
@@ -289,7 +299,8 @@ are outside the release gate.
 
 Stable must match the accepted RC runtime source except version and release notes.
 Publish and install it through the same CI/registry route. Repeat smoke acceptance
-and observe at least 24 hours including one natural refresh before completion.
+and observe for at least 24 hours before completion. Apply the natural refresh
+criteria above during that observation.
 Record evidence and timestamps in the GitHub release PR, with links to issues, CI, and releases.
 
 ## Rollback and cleanup

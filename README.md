@@ -30,11 +30,11 @@ Secure Video. Recording is optional and off by default.
    from **Local Storage** in Blink. Enable recording for that camera in both
    the plugin and Apple Home, then test a new event.
 
-**Release channels** · [Stable 2.0.1](https://github.com/sealad886/homebridge-blink-cameras-new-api/releases/tag/v2.0.1)
-includes per-camera clip queues. The **2.0.2 beta** adds automatic startup
-recovery after a network failure, clearer polling warnings, and better matching
-when an alert arrives after capture. See the [changelog](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/CHANGELOG.md)
-before choosing a prerelease.
+**Release channels** · Stable remains **2.0.1**. These guides cover
+**2.1.0-rc.0**, which collects eligible unseen Blink clips on each camera's
+motion-triggered scan, corrects gray HomeKit recording playback caused by
+encoder timing, and retries discovery after startup network failures. For
+upgrade details, see the [changelog](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/CHANGELOG.md).
 
 This plugin uses private Blink interfaces. Live sign-in has been verified with
 an EU account. Other regions have routing tests and Android app evidence only.
@@ -74,13 +74,12 @@ unavailable.
 | ------------ | --------------- | -------- |
 | **Network** | SecuritySystem | Arm/disarm all cameras in network |
 | **Camera** | Switch + MotionSensor + optional TemperatureSensor | Enable/disable motion, motion events, reported temperature where available |
-| **Doorbell** | Doorbell + Switch + MotionSensor | Enable/disable motion, motion events, and supported Blink press notifications in the current source |
+| **Doorbell** | Doorbell + Switch + MotionSensor | Enable/disable motion, motion events, and supported Blink press notifications |
 | **Owl (Mini)** | Switch + MotionSensor | Enable/disable motion, motion events |
 
-The current source sends a fresh authenticated Blink doorbell press to the
+The plugin sends a fresh authenticated Blink doorbell press to the
 existing HomeKit Doorbell service. Press alerts work with motion exposure off
-and expire after 60 seconds. The recording pilot starts clip scans from motion
-notifications.
+and expire after 60 seconds. Motion notifications start clip scans.
 
 Temperature sensing uses Blink's cached camera configuration metadata and does
 not force a new physical measurement. Enabling it adds one bounded metadata read
@@ -141,19 +140,26 @@ To upgrade from **0.10.0**, read the [one-time upgrade procedure](https://sealad
 before installation. It preserves other plugins and creates a private backup when
 conversion is needed. Existing camera identities and pairing are retained.
 
-Use Homebridge UI for routine upgrades, or the standard Homebridge service command:
+Use Homebridge UI for routine upgrades. Keep your existing camera
+pairings and per-camera settings. See the
+[upgrade and rollback notes](https://sealad886.github.io/homebridge-blink-cameras-new-api/migration/).
+You can also update with the Homebridge service command:
 
 ```sh
 hb-service add @sealad886/homebridge-blink-cameras-new-api
 ```
 
-For prerelease testing, select the exact published prerelease in Homebridge UI
-or append its version to the package name. Do not assume an unversioned install
-selects the beta channel.
+To test the release candidate, select `2.1.0-rc.0` in Homebridge UI when
+available, or use the exact registry version:
+
+```sh
+hb-service add @sealad886/homebridge-blink-cameras-new-api@2.1.0-rc.0
+```
+
+An unversioned install selects stable.
 
 Use the [release guide](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/docs/RELEASE.md)
-for backup, child-bridge restart, verification and rollback. Beta publication does
-not update a Homebridge installation; the stable npm channel remains separate.
+for backup, child-bridge restart, verification, and rollback.
 
 
 ## Sign-in and account verification
@@ -235,9 +241,8 @@ Talkback remains disabled. See the [talkback guard](https://sealad886.github.io/
 
 Recording is disabled by default. The plugin downloads and prepares saved Blink
 clips for the same camera's Home timeline. The documented setup uses
-**native Local Storage** on a compatible Sync Module. The current source also
-has an experimental cloud route for eligible motion notifications. Live Blink
-cloud compatibility has yet to be demonstrated. Live viewing runs independently.
+**native Local Storage** on a compatible Sync Module. An experimental Blink
+cloud route has fixture coverage only. Live viewing runs independently.
 
 Homebridge keeps only temporary working copies. Save important clips separately.
 Preparation repairs recoverable timing problems automatically. If normal conversion
@@ -293,9 +298,11 @@ A public sensor named `<camera name> Motion Detected` reports motion promptly;
 its existing service identity is preserved. Motion exposure, doorbell press
 alerts, and recording use the shared receiver and remain independent.
 
-In the current source, a motion notification schedules a camera scan, normally
-after 60 seconds. The scan collects unseen videos from the camera during its
-current Home recording permission period and within **Clip lookback (seconds)**.
+The plugin uses your camera's current Blink notification setting. Both early
+and normal alerts can start recording discovery. A motion notification schedules
+a camera scan, normally after 60 seconds. The scan collects eligible unseen
+videos from the current Home recording permission period and includes both ends
+of the **Clip lookback (seconds)** window, measured back from the scan start.
 This can include several saved clips, including manually saved videos. Leave the
 lookback blank to inherit the maximum job age, normally 900 seconds. Devices on
 the same Sync Module can share its catalog. A scan with only pre-alert clips or
@@ -312,15 +319,11 @@ This delayed offer does not establish pre-event recording or insert a clip at an
 arbitrary historical point in Home's timeline. The home hub decides whether to
 request and retain it. Apple requires a compatible home hub and an eligible
 iCloud+ plan; see [Apple's HomeKit Secure Video guide](https://support.apple.com/en-ie/guide/icloud/mme054c72692/icloud).
-Historical physical-installation evidence for version 1.1.0's bundled native codec
-backend includes saved Home recordings played from both tested cameras. That
-evidence covers those cameras, settings, and backend. The current plugin checks
-exercise discovery, media preparation, and Home transport using fixtures.
-Unsupported or malformed media can still be rejected with a bounded preparation
-diagnostic.
-Home controls retention and playback. Clip length comes from the completed Blink
-recording, not the plugin motion-sensor timeout. A saved entry’s Home timeline
-time can reflect delayed delivery rather than the original Blink capture time.
+During development, Apple Home listed saved Local Storage recordings for two
+test cameras using the external FFmpeg backend. Verify playback on your own cameras after updating.
+Unsupported or malformed clips can fail preparation. Playback duration follows
+the completed Blink clip. Home's timeline can show delivery time instead of
+Blink's capture time.
 
 The [recording configuration guide](https://sealad886.github.io/homebridge-blink-cameras-new-api/configuration/#motion-and-homekit-recording)
 owns timing and resource settings. Before upgrading an older HSV configuration,
