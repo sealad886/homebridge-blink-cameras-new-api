@@ -149,7 +149,7 @@ missing storage module and stale events. No notification payload is logged.
 
 Each real camera offers its saved Blink clip through its own HomeKit recording
 delegate. Normal logs cover catalog requests, download, preparation, offer,
-Home request, transfer completion and acknowledgement/close/cancel/expiry.
+Home request, final fragment yield, acknowledgment, close, cancellation, and expiry.
 Camera names are sanitized and bounded; opaque process-local flow labels connect
 handoffs without exposing provider event identifiers. Logging failures cannot
 change acquisition, persistence or delivery ownership.
@@ -162,10 +162,14 @@ for a conversion slot. Raw FFmpeg stderr and
 arbitrary exception messages remain excluded. These codes distinguish local
 conversion failures from missing clips and Home recording policy suppression.
 
-An offer means a prepared clip is available. Transfer completion means the
-finite stream was emitted; transport acknowledgement means Home acknowledged
-that stream. None proves iCloud retention. Blink clips remain saved footage,
-with acquisition delay; there is no synthetic replay camera in the plugin.
+An offer means a prepared clip is available. `home-transfer-finished` and
+`final-fragment=true` mark the delegate's final fragment yield to HAP. HAP can
+still be sending chunks. `home-transport-acknowledged` records the hub's
+acknowledgment. Confirm playback and iCloud retention separately in Apple Home.
+For example, `reason=no-ready-offer` explains a rejected request,
+`reason=hap-close-cancelled` records a HAP close, and `reason=ack-wait-expired`
+means the plugin's own fallback timer expired. Blink clips remain saved footage
+with acquisition delay.
 
 Routine credential persistence and cache maintenance remain debug diagnostics.
 Footage, frames, native diagnostic text, recording initialization data,

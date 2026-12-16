@@ -236,6 +236,17 @@ describe('platform native recording and ordinary command ownership', () => {
       '[NativeRecording] catalog-no-eligible-clip flow-0123456789 attempt=1 catalog-rows=2 other-name=1 consumed=1');
   });
 
+  it('logs a bounded delivery reason beside existing final-fragment evidence', async () => {
+    const platform = await launch(emptyHomescreen());
+    const log = (platform as unknown as { log: ReturnType<typeof createLogger> }).log;
+    const report = createRuntime.mock.calls[0][0].report;
+    report('home-uncertain', { flow: 'flow-0123456789', finalSent: true, reason: 'hap-close-cancelled' });
+    expect(log.info).toHaveBeenLastCalledWith(
+      '[NativeRecording] home-uncertain flow-0123456789 final-fragment=true reason=hap-close-cancelled');
+    report('home-request-rejected', { reason: 'private-request-details' } as never);
+    expect(log.info).toHaveBeenLastCalledWith('[NativeRecording] home-request-rejected');
+  });
+
   it('logs safe preparation phase and worker code at WARN and discards arbitrary diagnostic context', async () => {
     const platform = await launch(emptyHomescreen());
     const log = (platform as unknown as { log: ReturnType<typeof createLogger> }).log;

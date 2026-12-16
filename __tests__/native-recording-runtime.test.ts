@@ -1203,6 +1203,11 @@ describe('native recording runtime composition', () => {
     expect(f.events.some(event => event.includes('retained'))).toBe(false);
     const stream = f.delegate.handleRecordingStreamRequest(7);
     expect((await stream.next()).value?.isLast).toBe(false);
+    await expect(f.delegate.handleRecordingStreamRequest(8).next()).rejects.toBeInstanceOf(HDSProtocolError);
+    const requested = f.reports.find(report => report.event === 'home-requested');
+    expect(requested?.context?.flow).toMatch(/^flow-[a-f0-9]{10}$/);
+    expect(f.reports).toContainEqual(expect.objectContaining({ event: 'home-request-rejected',
+      context: expect.objectContaining({ flow: requested?.context?.flow, reason: 'stream-busy' }) }));
     expect((await stream.next()).value?.isLast).toBe(true);
     expect((await stream.next()).done).toBe(true);
     f.delegate.acknowledgeStream(7);

@@ -40,6 +40,8 @@ export function liveFfmpegArguments(options: ExternalLiveCodecOptions): string[]
     '-probesize', '5242880', '-analyzeduration', '5000000', '-max_probe_packets', '512', '-max_streams', '8', '-max_pixels', '8388608', '-f', 'mpegts', '-i', 'pipe:0',
     '-map', '0:v:0', ...(a ? ['-map', '0:a:0?'] : ['-an']), '-vf', filter,
     '-c:v', 'libx264', '-threads:v', '1', '-preset', v.softwarePreset ?? 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-bf', '0',
+    // Ultrafast disables the coding tools that distinguish Main and High from Baseline.
+    ...(v.softwarePreset === 'ultrafast' && v.profile !== 0 ? ['-coder:v', 'cabac', ...(v.profile === 2 ? ['-8x8dct:v', '1'] : [])] : []),
     '-profile:v', ['baseline', 'main', 'high'][v.profile], '-level:v', ['3.1', '3.2', '4.0'][v.level],
     '-b:v', String(v.bitrate), '-maxrate:v', String(v.bitrate), '-bufsize:v', String(v.bitrate * 2),
     '-g', String(v.fps * 2), '-x264-params', 'scenecut=0:repeat-headers=1:annexb=1', '-frames:v', String(v.maxFrames),

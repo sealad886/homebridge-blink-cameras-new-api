@@ -16,7 +16,7 @@ import { readOwnerOnlyJsonFile, writeOwnerOnlyJsonFile } from './blink-api/secur
 import { NativeRecordingCoordinator, type NativeRecordingAcquisition, type NativeRecordingAcquisitionResult,
   type NativeRecordingObservation, type NativeRecordingState } from './native-recording-coordinator';
 import type { NativeRecordingConfig, NativeRecordingDevicePolicy } from './native-recording-config';
-import type { NativeRecordingDelegate, NativeRecordingPolicy, NativeRecordingDeliveryEvent } from './accessories/native-recording-delegate';
+import type { NativeRecordingDelegate, NativeRecordingPolicy, NativeRecordingDeliveryEvent, NativeRecordingDeliveryReason } from './accessories/native-recording-delegate';
 import { NATIVE_RECORDING_MEDIA_LIMITS, type NativeRecordingPreparationDiagnostic,
   type NativeRecordingRecovery } from './accessories/native-recording-preparation';
 import { isRemoteOperationLeaseActive, REMOTE_OPERATION_LEASE_MS, withinRequestBudget, type RequestOptions } from './operation-budget';
@@ -35,7 +35,7 @@ type RuntimeClient = Pick<BlinkApi, 'getCachedIdentity' | 'registerMotionNotific
   | 'reconcileKnownLiveViews' | 'getRemoteOperationState' | 'retryRemoteOperationPersistence'>;
 export interface NativeRecordingLogContext {
   camera?: string; flow?: string; attempt?: number;
-  finalSent?: boolean;
+  finalSent?: boolean; reason?: NativeRecordingDeliveryReason;
   clipEligibility?: NativeClipEligibility;
   preparation?: NativeRecordingPreparationDiagnostic; recovery?: NativeRecordingRecovery;
 }
@@ -441,7 +441,7 @@ export class NativeRecordingRuntime {
 
   deliveryOutcome(outcome: string, cameraId?: string, event?: NativeRecordingDeliveryEvent): void {
     const device = cameraId ? this.cameras.get(cameraId) : undefined;
-    this.report(`home-${outcome}`, { camera: device?.binding.nativeName, flow: event?.metadata?.logFlow, finalSent: event?.finalSent });
+    this.report(`home-${outcome}`, { camera: device?.binding.nativeName, flow: event?.metadata?.logFlow, finalSent: event?.finalSent, reason: event?.reason });
     if (outcome === 'requested' || outcome === 'transfer-finished' || outcome === 'request-rejected') return;
     const metadata = event?.metadata;
     const offer = metadata && this.clipOffers.get(metadata.jobId);

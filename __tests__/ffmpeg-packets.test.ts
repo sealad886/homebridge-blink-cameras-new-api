@@ -10,6 +10,20 @@ function read(bytes: Buffer[], metadata: string, consume: (packet: CodecPacket) 
   return readFfmpegPackets(Readable.from(bytes), undefined, Readable.from([Buffer.from(metadata)]),
     { width: 16, height: 16, maxFrames: 10 }, consume, new globalThis.AbortController().signal);
 }
+// Expected checksums use zlib.adler32 with FFmpeg's zero seed.
+test.each([[0, 0], [5551, 0x40549a8c], [5552, 0xdbdf9b8b], [5553, 0x78789c8a]])(
+  'matches the seed-zero Adler-32 checksum for %i bytes of 0xff', (length, checksum) => {
+    expect(packetAdler32(Buffer.alloc(length, 0xff))).toBe(checksum);
+  },
+);
+test('checksums one packet spanning arbitrary pipe chunks and multiple Adler-32 blocks', async () => {
+  const data = Buffer.alloc(11105);
+  for (let index = 0; index < data.length; index++) data[index] = (index * 17 + 13) % 256;
+  const received: Buffer[] = [];
+  await read([data.subarray(0, 29), data.subarray(29, 7342), data.subarray(7342)],
+    header + '0, 0, 0, 6000, 11105, 0x8b049ad8\n', async packet => { received.push(Buffer.from(packet.data)); });
+  expect(received).toEqual([data]);
+});
 test('pairs fragmented byte pipes against metadata, preserving signed rational clocks and flags', async () => {
   const one = Buffer.from([0, 0, 1, 0x65, 1]), two = Buffer.from([0, 0, 1, 0x41, 2]);
   const saved: CodecPacket[] = [], borrowed: Buffer[] = [];
