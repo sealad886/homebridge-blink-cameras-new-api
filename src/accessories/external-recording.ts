@@ -529,7 +529,7 @@ function recordingFfmpegArguments(configuration: CameraRecordingConfiguration, p
     ...sourceArguments.slice(6), ...(audioOutput === 'generated-silence' ? ['-f', 'lavfi', '-i', `anullsrc=r=${rate}:cl=mono`] : []),
     '-map', '0:v:0', ...(audioOutput === 'disabled' ? ['-an'] : ['-map', audioOutput === 'source' ? '0:a:0' : '1:a:0']),
     '-vf', filter, '-fps_mode:v', 'passthrough', '-enc_time_base:v', '1/1000000', '-c:v', 'libx264', '-threads:v', '1',
-    '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-bf', '0',
+    '-preset', v.parameters.profile === 0 ? 'ultrafast' : 'superfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-bf', '0',
     '-profile:v', ['baseline', 'main', 'high'][v.parameters.profile], '-level:v', ['3.1', '3.2', '4.0'][v.parameters.level],
     // Timestamp filtering can hide the nominal rate. The corrected source's
     // median interval and the selected rate cap bound x264's rate control.

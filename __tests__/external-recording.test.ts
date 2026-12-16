@@ -617,27 +617,34 @@ media.each([...([500000, 700000, 1000000].flatMap(gapUs => [false, true].map(aud
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
   }, 20000);
 
-media.each([[1280, 720, 15], [1280, 720, 30], [1920, 1080, 15], [1920, 1080, 30]] as const)(
-  'encodes a negotiated Level 4.0 recording at %sx%s and %s fps', async (width, height, fps) => {
+media.each([
+  { width: 1280, height: 720, fps: 15, sourceRate: 15, profile: 2, spsProfile: 100 },
+  { width: 1280, height: 720, fps: 30, sourceRate: 30, profile: 1, spsProfile: 77 },
+  { width: 1920, height: 1080, fps: 15, sourceRate: '15000/1001', profile: 0, spsProfile: 66 },
+  { width: 1920, height: 1080, fps: 30, sourceRate: 30, profile: 2, spsProfile: 100 },
+] as const)(
+  'encodes Level 4.0 profile $profile at $width x $height and $fps fps from a $sourceRate fps source',
+  async ({ width, height, fps, sourceRate, profile, spsProfile }) => {
     const directory = await fs.mkdtemp(join(tmpdir(), 'blink-recording-hd-')), file = join(directory, 'source.mp4');
     try {
       const rate = fps === 15 ? 16000 : 24000;
-      execute(['-f', 'lavfi', '-i', `testsrc2=size=${width}x${height}:rate=${fps}:duration=1`,
+      execute(['-f', 'lavfi', '-i', `testsrc2=size=${width}x${height}:rate=${sourceRate}:duration=1`,
         '-f', 'lavfi', '-i', `sine=frequency=440:sample_rate=${rate}:duration=1`,
         '-c:v', 'libx264', '-threads:v', '1', '-preset', 'ultrafast', '-bf', '0', '-c:a', 'aac', file]);
       await fs.chmod(file, 0o600);
       const source = await fs.readFile(file), memory = new NativeRecordingMemoryBudget();
       const selected = configuration(rate);
       selected.videoCodec.resolution = [width, height, fps];
-      selected.videoCodec.parameters = { profile: 2, level: 2, bitRate: 500, iFrameInterval: 1000 };
+      selected.videoCodec.parameters = { profile, level: 2, bitRate: profile === 0 ? 2000 : 500, iFrameInterval: 1000 };
       jest.mocked(spawnExternalFfmpeg).mockImplementation(jest.requireActual('../src/accessories/external-ffmpeg').spawnExternalFfmpeg);
       const prepared = await prepareNativeRecording({ filePath: file, expectedBytes: source.length, expectedSha256: createHash('sha256').update(source).digest('hex') },
         selected, true, new globalThis.AbortController().signal, { ffmpegPath: ffmpeg!, memory, admit: work => work() });
       try {
-        expect(prepared.durationMs).toBeCloseTo(1000, 2);
+        expect(prepared.durationMs).toBeCloseTo(sourceRate === '15000/1001' ? 1001 : 1000, 2);
         expect(prepared.recovery).toBeUndefined();
         const avc = prepared.initialization.indexOf('avcC');
         expect(avc).toBeGreaterThan(0);
+        expect(prepared.initialization[avc + 5]).toBe(spsProfile);
         expect(prepared.initialization[avc + 7]).toBe(40);
         const output = Buffer.concat([prepared.initialization, ...prepared.fragments.map(fragment => fragment.data)]);
         const frames = execute(['-xerror', '-i', 'pipe:0', '-map', '0:v:0', '-map', '0:a:0', '-c:v', 'rawvideo', '-threads:v', '1',

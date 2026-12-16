@@ -132,10 +132,11 @@ Talkback remains disabled and the HomeKit microphone UI stays hidden. Removed
 ### Software encoding on smaller hosts
 
 `softwareEncodingPreset` defaults to `veryfast` (Balanced). Optional `ultrafast`
-(Low CPU) selects x264 ultrafast and Opus compression level 3. Reduced compression
-work can reduce quality at the same bitrate. Compare actual Home playback on the
-same host and settings after operator installation. Automatic H.264 passthrough
-is not enabled. Resource and latency acceptance require matched measurements;
+(Low CPU) selects x264 ultrafast and Opus compression level 3. x264 enables
+CABAC for negotiated Main and High profiles and the 8×8 transform for High.
+Reduced compression work can reduce quality at the same bitrate. Compare actual
+Home playback on the same host and settings after operator installation.
+Automatic H.264 passthrough is not enabled. Resource and latency acceptance require matched measurements;
 passing codec tests alone does not prove real-time performance.
 
 ### Input and output quality

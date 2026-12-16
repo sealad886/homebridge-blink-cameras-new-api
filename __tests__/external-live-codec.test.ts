@@ -87,6 +87,23 @@ test('missing installation produces actionable fixed setup error without exposin
       expect(pixels).toHaveLength(2 * 16 * 16 * 3); expect(pixels.some(byte => byte > 32)).toBe(true);
     } finally { await session.stop(); for (const packet of packets) packet.data.fill(0); }
   }, 10000);
+(ffmpeg ? test : test.skip).each([[0, 66], [1, 77], [2, 100]] as const)(
+  'honors negotiated H.264 profile %i in Low CPU mode', async (profile, spsProfile) => {
+    const selected = options();
+    selected.video = { ...selected.video, profile, softwarePreset: 'ultrafast' };
+    const packets: Buffer[] = [];
+    const session = await createExternalLiveCodec(selected, {
+      packet: async packet => { packets.push(Buffer.from(packet.data)); },
+    }, new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+    try {
+      await session.write(fixture(false, false));
+      await session.end();
+      expect(packets).toHaveLength(2);
+      const header = Buffer.from([0, 0, 0, 1, 0x67]), sps = packets[0].indexOf(header);
+      expect(sps).toBeGreaterThanOrEqual(0);
+      expect(packets[0][sps + header.length]).toBe(spsProfile);
+    } finally { await session.stop(); }
+  }, 10000);
 (ffmpeg ? test : test.skip)('refuses missing audio payload even when its tee output failure is ignored', async () => {
   const owner = new globalThis.AbortController();
   const session = await createExternalLiveCodec(options('opus'), { packet: async () => {} }, owner.signal,
