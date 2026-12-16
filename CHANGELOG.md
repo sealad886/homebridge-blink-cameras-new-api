@@ -9,6 +9,53 @@ tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-16
+
+The changes below are relative to 2.0.1.
+
+### Changed
+
+- Each motion-triggered HomeKit Secure Video scan collects all eligible unseen
+  saved clips for that camera, including manually saved clips. The scan includes
+  both ends of its configurable lookback window and respects the current Home
+  recording permission period. Cameras on the same Sync Module can share a
+  catalog lookup. A delayed listing can get one follow-up within the retry limits.
+- The plugin leaves Blink's early and normal notification settings alone.
+  Public motion and doorbell alerts are independent of the prepared-clip
+  recording trigger.
+- Use faster H.264 presets for recording preparation. Live View still defaults
+  to **Balanced**, and **Low CPU** now preserves negotiated Main and High H.264
+  profiles. Logs distinguish the final recording fragment from a hub acknowledgment.
+
+### Fixed
+
+- Correct gray HomeKit recordings caused by incorrect encoder timing, preserve
+  the Blink clip's picture cadence, and pace delivery within the fragment budget
+  negotiated with Home.
+- Apply the configurable live audio bitrate only as an Opus fallback. PCMA and
+  PCMU keep their fixed 64 kbps at 8 kHz. The quality settings identify which
+  controls apply to live viewing and which Home negotiates for recording.
+- Retry camera discovery automatically after startup network failures. Report
+  polling degradation once per outage with a redacted failure category.
+- Update development dependencies to address Jest glob advisories.
+
+### Upgrade notes
+
+Keep existing pairings and per-camera settings when upgrading from 2.0.1.
+Recording still requires external FFmpeg 6.1 or later with the documented
+codecs. **Clip lookback (seconds)** inherits the maximum job age when left
+blank (900 seconds by default). Older notification timing overrides and
+`nativeRecording.matchToleranceSeconds` are ignored. See the
+[migration guide](https://sealad886.github.io/homebridge-blink-cameras-new-api/migration/)
+before rolling back or upgrading from a legacy configuration.
+
+### Known limitations
+
+The documented recording setup uses per-event **Local Storage** on a compatible
+Sync Module. The experimental Blink cloud route has fixture coverage; live
+compatibility is unverified. Apple Home controls whether it saves each offer.
+Check that a saved clip plays in the camera's timeline after upgrading.
+
 ## [2.1.0-rc.0] - 2026-12-16
 
 Release candidate for 2.1.0. The changes below are relative to stable 2.0.1.

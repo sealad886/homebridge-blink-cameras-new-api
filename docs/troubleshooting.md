@@ -24,7 +24,7 @@ state. Repeated requests join the same recovery attempt. Both accessories retain
 their identities after recovery; no re-pairing is needed.
 
 **If the router or Wi-Fi was offline**, first check the Homebridge host's
-connection. Version 2.1.0-rc.0 retries discovery after a startup network failure.
+connection. Version 2.1.0 retries discovery after a startup network failure.
 During normal operation, a single `Blink polling degraded` warning marks the
 first failed status check. A successful check clears the count. Only a
 confirmed outage produces a recovery message. See [polling diagnostics](debug_logging_spec.md#status-polling-and-recovery)

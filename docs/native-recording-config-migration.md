@@ -2,7 +2,7 @@
 
 [Documentation home](https://sealad886.github.io/homebridge-blink-cameras-new-api/) · [How it works](https://sealad886.github.io/homebridge-blink-cameras-new-api/how-it-works/) · [Troubleshooting](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/)
 
-**Upgrading from 2.0.1 to the 2.1.0 release candidate?** Use Homebridge package management and
+**Upgrading from 2.0.1 to 2.1.0?** Use Homebridge package management and
 keep your camera pairings and settings. The plugin ignores older notification
 timing overrides and uses each camera's current Blink preference. Before rolling
 back to 2.0.1, set **Minimum Catalog Refresh Interval** to at least 60 seconds
@@ -280,14 +280,14 @@ defaults validated by `src/native-recording-config.ts`:
 | `retryIntervalSeconds` | 5 | 1–300 |
 | `maxRetries` | 10 | 0–100 |
 | `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | 1–86400 |
-| `catalogRefreshSeconds` | 60 | 0–3600 in 2.1.0-rc.0, 60–3600 in 2.0.1 |
+| `catalogRefreshSeconds` | 60 | 0–3600 in 2.1.0, 60–3600 in 2.0.1 |
 | `maxQueuedJobs` | 128 | 1–1024 |
 | `maxJobAgeSeconds` | 900 | 1–86400 |
 | `maxCachedBytes` | 134217728 | 33554432–1073741824 |
 
 All fields are integers. Maximum job age must be greater than the initial delay, leaving a nonempty
 ordinary acquisition window before expiry. Discovery retries share completed
-catalogs and respect the catalog refresh interval. In the beta, zero removes routine catalog
+catalogs and respect the catalog refresh interval. In 2.1.0, zero removes routine catalog
 spacing. Provider refusal and busy-command cooldowns still apply. An unknown
 remote command outcome retains uncertainty within the bounded local lease
 described in the configuration guide, then permits a distinct action after
