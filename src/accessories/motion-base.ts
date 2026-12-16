@@ -129,6 +129,7 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
 
     this.motionService
       ?.getCharacteristic(this.platform.Characteristic.MotionDetected)
+      .updateValue(false)
       .onGet(() => this.motionDetected);
 
     this.motionService
@@ -186,10 +187,11 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
       const recordingMotion = previousRecordingMotion ?? this.accessory.addService(this.platform.Service.MotionSensor,
         deviceServiceName(cameraName, 'Recording Activity'), 'native-recording-motion');
       recordingMotion.setHiddenService(true);
+      const recordingMotionDetected = recordingMotion.getCharacteristic(this.platform.Characteristic.MotionDetected).updateValue(false);
       this.nativeRecording = new NativeRecordingDelegate({
         preparation: this.platform.getNativeRecordingPreparation(),
         HDSProtocolError: this.platform.api.hap.HDSProtocolError,
-        readyMotion: active => recordingMotion.getCharacteristic(this.platform.Characteristic.MotionDetected).updateValue(active),
+        readyMotion: active => recordingMotionDetected.updateValue(active),
         policyChanged: policy => this.platform.nativeRecordingPolicyChanged(cameraSourceType, device.id, policy),
         deliveryOutcome: event => this.platform.nativeRecordingDeliveryOutcome(event.outcome, `${cameraSourceType}:${device.id}`, event),
       });
@@ -208,6 +210,8 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
     this.accessory.configureController(this.cameraController);
     const management = this.cameraController.recordingManagement;
     if (this.nativeRecording && management) {
+      // Older HAP restores the public sensor link from the buffered recording implementation.
+      if (this.motionService) management.recordingManagementService.removeLinkedService(this.motionService);
       const recording = this.nativeRecording;
       const bind = (service: Service, type: typeof Characteristic.RecordingAudioActive | typeof Characteristic.HomeKitCameraActive,
         apply: (active: boolean) => void): void => {
@@ -383,7 +387,7 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
   }
 
   public async shutdown(): Promise<void> {
-    if (this.motionTimeout) { clearTimeout(this.motionTimeout); this.motionTimeout = null; }
+    this.clearMotion();
     for (const remove of this.recordingListeners.splice(0)) remove();
     await Promise.all([this.nativeRecording?.stop(), this.cameraSource.shutdown()]);
   }

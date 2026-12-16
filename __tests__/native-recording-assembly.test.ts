@@ -24,9 +24,10 @@ function selectedConfiguration(rate: number, { profile = 0, level = 2, resolutio
 }
 
 describe('native recording HomeKit assembly', () => {
-  function setup(exposeMotionDetected: boolean, homeKitSecureVideo: boolean, kind: 'camera' | 'doorbell' | 'owl' = 'camera', enableAudio = true) {
-    const accessory = new hap.Accessory('Entry', hap.uuid.generate(`assembly-${exposeMotionDetected}-${homeKitSecureVideo}`));
-    const cachedMotion = accessory.addService(hap.Service.MotionSensor, 'Entry Motion Sensor', 'motion-sensor');
+  function setup(exposeMotionDetected: boolean, homeKitSecureVideo: boolean, kind: 'camera' | 'doorbell' | 'owl' = 'camera', enableAudio = true,
+    accessory = new hap.Accessory('Entry', hap.uuid.generate(`assembly-${exposeMotionDetected}-${homeKitSecureVideo}`))) {
+    const cachedMotion = accessory.getServiceById(hap.Service.MotionSensor, 'motion-sensor')
+      ?? accessory.addService(hap.Service.MotionSensor, 'Entry Motion Sensor', 'motion-sensor');
     const policyChanged = jest.fn().mockResolvedValue(undefined), apiClient = { enableCameraMotion: jest.fn(), disableCameraMotion: jest.fn() };
     const platform = {
       config: { exposeMotionDetected, deviceSettingOverrides: [{ deviceIdentifier: `${kind}:40`, homeKitSecureVideo }] },
@@ -65,6 +66,40 @@ describe('native recording HomeKit assembly', () => {
       await recording.stop();
       jest.advanceTimersByTime(1000);
     } finally { jest.useRealTimers(); }
+  });
+
+  it.each(['camera', 'doorbell', 'owl'] as const)('restores %s motion services inactive and removes the legacy public recording link', async kind => {
+    const before = setup(true, true, kind);
+    const characteristic = hap.Characteristic.MotionDetected;
+    const hidden = before.accessory.getServiceById(hap.Service.MotionSensor, 'native-recording-motion')!;
+    const recording = before.accessory.getService(hap.Service.CameraRecordingManagement)!;
+    const otherSensor = before.accessory.addService(hap.Service.OccupancySensor, 'Other Sensor', 'other-sensor');
+    recording.addLinkedService(before.cachedMotion);
+    recording.addLinkedService(otherSensor);
+    before.cachedMotion.getCharacteristic(characteristic).updateValue(true);
+    hidden.getCharacteristic(characteristic).updateValue(true);
+    const restored = hap.Accessory.deserialize(globalThis.structuredClone(hap.Accessory.serialize(before.accessory)));
+    await before.handler.shutdown();
+    const after = setup(true, true, kind, true, restored);
+    try {
+      const publicMotion = after.cachedMotion.getCharacteristic(characteristic);
+      const recordingMotion = restored.getServiceById(hap.Service.MotionSensor, 'native-recording-motion')!;
+      const links = restored.getService(hap.Service.CameraRecordingManagement)!.linkedServices;
+      expect(publicMotion.value).toBe(false);
+      expect(recordingMotion.getCharacteristic(characteristic).value).toBe(false);
+      expect(links).toContain(recordingMotion);
+      expect(links).not.toContain(after.cachedMotion);
+      expect(links).toContain(restored.getServiceById(hap.Service.OccupancySensor, 'other-sensor'));
+
+      const changes = jest.fn();
+      publicMotion.on('change', changes);
+      after.handler.triggerMotion();
+      expect(changes).toHaveBeenLastCalledWith(expect.objectContaining({ oldValue: false, newValue: true }));
+      expect(recordingMotion.getCharacteristic(characteristic).value).toBe(false);
+    } finally {
+      await after.handler.shutdown();
+    }
+    expect(after.cachedMotion.getCharacteristic(characteristic).value).toBe(false);
   });
 
   it('sends a cancelled HDS close after a valid open without an offered clip', async () => {
