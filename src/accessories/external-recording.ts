@@ -13,7 +13,7 @@ export type RecordingFailureCode = typeof codes[number];
 export function isRecordingFailureCode(value: unknown): value is RecordingFailureCode {
   return typeof value === 'string' && (codes as readonly string[]).includes(value);
 }
-const outputFailures = ['interrupted', 'video-decoder', 'diagnostics', 'exit', 'empty-output'] as const;
+const outputFailures = ['interrupted', 'video-decoder', 'video-metadata-budget', 'diagnostics', 'exit', 'empty-output'] as const;
 export type RecordingOutputFailure = typeof outputFailures[number];
 export function isRecordingOutputFailure(value: unknown): value is RecordingOutputFailure {
   return outputFailures.some(failure => failure === value);
@@ -332,9 +332,10 @@ function observeMetadataErrors(stream: Readable, expected: () => number, videoSt
     }
     if (tail.length > MAX_METADATA_DIAGNOSTIC_LINE_BYTES) invalid = otherFailure = true;
   });
-  const metadataValid = () => !tail && missing <= expected() * 2 && noFrame <= expected() && submission <= expected();
+  const decoderBudgetExceeded = () => noFrame > expected() || submission > expected();
+  const metadataValid = () => !tail && missing <= expected() * 2 && !decoderBudgetExceeded();
   return { valid: () => !invalid && metadataValid(), audioFailed: () => audioFailure && !otherFailure && metadataValid(),
-    videoDecoderFailed: () => videoDecoderFailure || noFrame > expected() || submission > expected() };
+    videoDecoderFailed: () => videoDecoderFailure, decoderBudgetExceeded };
 }
 
 const MAX_AUDIO_OBSERVATION_BYTES = 2 * 1024 * 1024;
@@ -378,20 +379,27 @@ async function inspectSourceAudio(context: ExternalRecordingContext, videoStream
   } finally { controller.abort(); await closed; context.signal.removeEventListener('abort', abort); await input.close(); }
 }
 
-/** Place IDRs on existing selected pictures before the next picture would exceed
- * the fragment/keyframe budget. The final interval includes the full source end. */
+export function recordingFragmentBudgetMs(configuration: CameraRecordingConfiguration): number {
+  return Math.max(100, Math.min(configuration.mediaContainerConfiguration.fragmentLength,
+    configuration.videoCodec.parameters.iFrameInterval) - 200);
+}
+
+/** Place IDRs on selected pictures to keep bursts near one second. A longer
+ * held picture interval can still use the negotiated fragment budget. */
 function recordingKeyframeIndices(configuration: CameraRecordingConfiguration,
   plan: Pick<ExternalRecordingPlan, 'selected' | 'durationUs'>): number[] {
   const { selected, durationUs } = plan;
-  const budgetUs = Math.max(100000, (Math.min(configuration.mediaContainerConfiguration.fragmentLength,
-    configuration.videoCodec.parameters.iFrameInterval) - 200) * 1000);
+  const budgetUs = recordingFragmentBudgetMs(configuration) * 1000;
+  const targetUs = Math.min(1000000, budgetUs);
   if (!selected.length || selected[0].pts !== 0) failure('VIDEO_TIMESTAMP');
   const indices = [0]; let start = 0;
   for (let next = 1; next <= selected.length; next++) {
     const end = next === selected.length ? durationUs : selected[next].pts;
-    if (end - selected[start].pts <= budgetUs) continue;
+    if (end - selected[start].pts <= targetUs) continue;
     const previous = next - 1;
-    if (previous === start || end - selected[previous].pts > budgetUs || indices.length === 512) failure('FRAGMENT_LIMIT');
+    if (end - selected[previous].pts > budgetUs) failure('FRAGMENT_LIMIT');
+    if (previous === start) continue;
+    if (indices.length === 512) failure('FRAGMENT_LIMIT');
     indices.push(previous); start = previous;
   }
   return indices;
@@ -491,6 +499,9 @@ export async function inspectExternalRecording(context: ExternalRecordingContext
 function recordingFfmpegArguments(configuration: CameraRecordingConfiguration, plan: ExternalRecordingPlan,
   audioOutput: RecordingAudioOutput): string[] {
   const v = configuration.videoCodec, [width, height, fps] = v.resolution;
+  const intervals = plan.pictures.slice(1).map((picture, index) => picture.pts - plan.pictures[index].pts).sort((a, b) => a - b);
+  const medianInterval = intervals[Math.floor((intervals.length - 1) / 2)];
+  const encoderRate = medianInterval && medianInterval * fps > 1000000 ? `1000000/${medianInterval}` : `${fps}/1`;
   const rate = configuration.audioCodec.samplerate === 1 ? 16000 : 24000;
   // At most 512 corrections are admitted. A balanced threshold tree keeps
   // their expression depth logarithmic, below FFmpeg's parser recursion limit.
@@ -520,6 +531,9 @@ function recordingFfmpegArguments(configuration: CameraRecordingConfiguration, p
     '-vf', filter, '-fps_mode:v', 'passthrough', '-enc_time_base:v', '1/1000000', '-c:v', 'libx264', '-threads:v', '1',
     '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-bf', '0',
     '-profile:v', ['baseline', 'main', 'high'][v.parameters.profile], '-level:v', ['3.1', '3.2', '4.0'][v.parameters.level],
+    // Timestamp filtering can hide the nominal rate. The corrected source's
+    // median interval and the selected rate cap bound x264's rate control.
+    '-x264-params', `fps=${encoderRate}`,
     '-b:v', String(v.parameters.bitRate * 1000), '-maxrate:v', String(v.parameters.bitRate * 1000), '-bufsize:v', String(v.parameters.bitRate * 1000),
     '-sc_threshold', '0', '-force_key_frames', `expr:${forceKeyframe(0, keyframes.length)}`,
     '-bsf:v', `setts=duration='if(eq(N,${plan.selected.length - 1}),${plan.durationUs - plan.selected.at(-1)!.pts},DURATION)'`,
@@ -555,7 +569,7 @@ export async function convertExternalRecording(context: ExternalRecordingContext
     if (code !== 0 || !okay.valid() || !bytes) {
       if (code !== null && okay.audioFailed()) failure('AUDIO_DISCONTINUITY');
       const reason = code === null ? 'interrupted' : okay.videoDecoderFailed() ? 'video-decoder'
-        : !okay.valid() ? 'diagnostics' : code !== 0 ? 'exit' : 'empty-output';
+        : okay.decoderBudgetExceeded() ? 'video-metadata-budget' : !okay.valid() ? 'diagnostics' : code !== 0 ? 'exit' : 'empty-output';
       throw new ExternalRecordingError('DECODE', reason);
     }
   } finally { controller.abort(); await closure; context.signal.removeEventListener('abort', abort); await input.close(); }

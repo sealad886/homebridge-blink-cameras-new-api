@@ -2,6 +2,7 @@
 import { Buffer } from 'node:buffer';
 import { HDSProtocolSpecificErrorReason, type CameraRecordingConfiguration, type CameraRecordingDelegate,
   type HAP, type RecordingPacket } from 'homebridge';
+import { recordingFragmentBudgetMs } from './external-recording';
 import { prepareNativeRecording, snapshotNativeRecordingConfiguration, NativeRecordingPreparationError,
   type NativeRecordingPreparationDiagnostic, type NativeRecordingPreparationOptions, type NativeRecordingRecovery,
   type NativeRecordingSource, type PreparedNativeRecording } from './native-recording-preparation';
@@ -26,7 +27,34 @@ export interface NativeRecordingPolicy {
 export type NativeRecordingOfferResult = { status: 'ready'; recovery?: NativeRecordingRecovery } | { status: 'uncertain'; reason: 'motion-publication-failed' | 'policy-changed-after-offer'; recovery?: NativeRecordingRecovery } |
   { status: 'not-offered'; reason: 'disabled' | 'busy' | 'duplicate' | 'policy-changed' | 'preparation-failed'; diagnostic?: NativeRecordingPreparationDiagnostic };
 export type NativeRecordingDeliveryOutcome = 'request-rejected' | 'requested' | 'transfer-finished' | 'transport-acknowledged' | 'closed' | 'cancelled' | 'not-requested' | 'uncertain';
-export interface NativeRecordingDeliveryEvent { metadata?: NativeRecordingDeliveryMetadata; outcome: NativeRecordingDeliveryOutcome; finalSent?: boolean; }
+const hapCloseReasons = {
+  [HDSProtocolSpecificErrorReason.NORMAL]: 'hap-close-normal',
+  [HDSProtocolSpecificErrorReason.NOT_ALLOWED]: 'hap-close-not-allowed',
+  [HDSProtocolSpecificErrorReason.BUSY]: 'hap-close-busy',
+  [HDSProtocolSpecificErrorReason.CANCELLED]: 'hap-close-cancelled',
+  [HDSProtocolSpecificErrorReason.UNSUPPORTED]: 'hap-close-unsupported',
+  [HDSProtocolSpecificErrorReason.UNEXPECTED_FAILURE]: 'hap-close-unexpected-failure',
+  [HDSProtocolSpecificErrorReason.TIMEOUT]: 'hap-close-timeout',
+  [HDSProtocolSpecificErrorReason.BAD_DATA]: 'hap-close-bad-data',
+  [HDSProtocolSpecificErrorReason.PROTOCOL_ERROR]: 'hap-close-protocol-error',
+  [HDSProtocolSpecificErrorReason.INVALID_CONFIGURATION]: 'hap-close-invalid-configuration',
+} as const;
+const deliveryReasons = [
+  ...Object.values(hapCloseReasons), 'hap-close-unspecified', 'hap-close-unknown', 'hap-abort', 'ack-wait-expired',
+  'generator-error', 'generator-ended-early', 'delivery-invalidated', 'motion-publication-failed',
+  'policy-disabled', 'offer-revoked', 'stream-busy', 'no-ready-offer', 'offer-expired', 'offer-invalid',
+] as const;
+export type NativeRecordingDeliveryReason = typeof deliveryReasons[number];
+export function isNativeRecordingDeliveryReason(reason: unknown): reason is NativeRecordingDeliveryReason {
+  return (deliveryReasons as readonly unknown[]).includes(reason);
+}
+export interface NativeRecordingDeliveryEvent {
+  metadata?: NativeRecordingDeliveryMetadata;
+  outcome: NativeRecordingDeliveryOutcome;
+  /** The final fragment reached the HAP iterator yield boundary. */
+  finalSent?: boolean;
+  reason?: NativeRecordingDeliveryReason;
+}
 export interface NativeRecordingDelegateOptions {
   preparation: NativeRecordingPreparationOptions;
   HDSProtocolError: HAP['HDSProtocolError'];
@@ -164,7 +192,7 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
         try { this.setMotion(true); }
         catch {
           const offer = this.ready; this.ready = undefined;
-          if (offer) { offer.prepared.dispose(); this.report(offer, 'uncertain'); }
+          if (offer) { offer.prepared.dispose(); this.report(offer, 'uncertain', undefined, 'motion-publication-failed'); }
           this.setMotionSafely(false);
           return { status: 'uncertain', reason: 'motion-publication-failed', ...(prepared.recovery ? { recovery: prepared.recovery } : {}) };
         }
@@ -190,7 +218,8 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
 
   async *handleRecordingStreamRequest(streamId: number, signal?: globalThis.AbortSignal): AsyncGenerator<RecordingPacket> {
     if (signal?.aborted) return;
-    if (this.ready && globalThis.performance.now() >= this.ready.expiresAt) this.expireOffer(this.ready);
+    const expired = this.ready && globalThis.performance.now() >= this.ready.expiresAt ? this.ready : undefined;
+    if (expired) this.expireOffer(expired);
     const offer = this.ready;
     const current = offer && this.isCurrent(offer.current);
     const policyAllowed = this.policy.allowed;
@@ -198,11 +227,13 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
     if (!policyAllowed || !offer || !current || busy || offer.epoch !== this.epoch
       || offer.revision !== this.configurationRevision || offer.prepared.disposed) {
       if (offer && !current) this.cancelPending();
-      this.report(offer, 'request-rejected');
       const { HDSProtocolError } = this.options;
       let reason = HDSProtocolSpecificErrorReason.CANCELLED;
       if (!policyAllowed || (offer && !current)) reason = HDSProtocolSpecificErrorReason.NOT_ALLOWED;
       else if (busy) reason = HDSProtocolSpecificErrorReason.BUSY;
+      const rejection = !policyAllowed ? 'policy-disabled' : offer && !current ? 'offer-revoked' :
+        busy ? 'stream-busy' : offer ? 'offer-invalid' : expired ? 'offer-expired' : 'no-ready-offer';
+      this.report(offer ?? this.stream ?? expired, 'request-rejected', undefined, rejection);
       const error = new HDSProtocolError(reason);
       // HAP 0.14's transpiled Error loses its prototype, but its close handler checks instanceof.
       Object.setPrototypeOf(error, HDSProtocolError.prototype);
@@ -217,40 +248,53 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
       stream.closed = true;
       stream.owner.abort();
       // HAP issues the reason-bearing close callback synchronously after abort.
-      globalThis.queueMicrotask(() => this.finishStream(stream, 'cancelled'));
+      globalThis.queueMicrotask(() => this.finishStream(stream, 'cancelled', 'hap-abort'));
     };
     signal?.addEventListener('abort', abort, { once: true });
     this.report(stream, 'requested');
     const startedAt = globalThis.performance.now();
     const allowed = () => !stream.owner.signal.aborted && !offer.prepared.disposed && this.isCurrent(stream.current);
+    let generatorError = false;
     try {
       if (stream.closed) return;
       if (!allowed()) throw new Error('Native recording permission was revoked');
       yield { data: Buffer.from(offer.prepared.initialization), isLast: false };
-      for (let index = 0; index < offer.prepared.fragments.length; index++) {
-        const fragment = offer.prepared.fragments[index];
-        const delay = startedAt + fragment.startMs - globalThis.performance.now();
+      const { fragments, configuration } = offer.prepared;
+      const budgetMs = recordingFragmentBudgetMs(configuration);
+      for (let index = 0; index < fragments.length; index++) {
+        const fragment = fragments[index];
+        // Short fragments share the video lead a full fragment could use.
+        const sendAt = budgetMs > 1000 && fragment.durationMs > 0 && fragment.durationMs < budgetMs
+          ? Math.max(0, fragment.startMs + fragment.durationMs - budgetMs) : fragment.startMs;
+        const delay = startedAt + sendAt - globalThis.performance.now();
         if (delay > 0 && !stream.owner.signal.aborted) {
           try { await wait(delay, stream.owner.signal); } catch { /* Closing and policy checks below decide the outcome. */ }
         }
         if (stream.closed) return;
         if (!allowed()) throw new Error('Native recording permission was revoked');
-        const isLast = index === offer.prepared.fragments.length - 1;
+        const isLast = index === fragments.length - 1;
         const packet = { data: Buffer.from(fragment.data), isLast };
         if (isLast) { stream.finalSent = true; this.report(stream, 'transfer-finished'); }
         yield packet;
       }
+    } catch (error) {
+      generatorError = true;
+      throw error;
     } finally {
       signal?.removeEventListener('abort', abort);
       stream.generatorFinished = true;
       if (this.stream === stream) {
         this.setMotionSafely(false);
-        if (!stream.finalSent) this.finishStream(stream, signal?.aborted ? 'cancelled' : 'uncertain');
+        if (!stream.finalSent) {
+          if (signal?.aborted) this.finishStream(stream, 'cancelled', 'hap-abort');
+          else this.finishStream(stream, 'uncertain', generatorError ? 'generator-error' : 'generator-ended-early');
+        }
         else {
           // HAP owns copies of yielded packets. Keep only the stream identity for teardown.
           stream.prepared?.dispose();
           stream.prepared = undefined;
-          this.acknowledgementTimer = globalThis.setTimeout(() => this.finishStream(stream, 'uncertain'), this.acknowledgementTimeout);
+          this.acknowledgementTimer = globalThis.setTimeout(
+            () => this.finishStream(stream, 'uncertain', 'ack-wait-expired'), this.acknowledgementTimeout);
         }
       }
     }
@@ -263,7 +307,10 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
   closeRecordingStream(streamId: number, reason: HDSProtocolSpecificErrorReason | undefined): void {
     const stream = this.stream;
     if (!stream || stream.streamId !== streamId) return;
-    stream.closed = true; this.finishStream(stream, reason === 0 ? 'closed' : 'uncertain');
+    const closeReason = reason === undefined ? 'hap-close-unspecified' :
+      Number.isInteger(reason) ? hapCloseReasons[reason] ?? 'hap-close-unknown' : 'hap-close-unknown';
+    stream.closed = true;
+    this.finishStream(stream, reason === HDSProtocolSpecificErrorReason.NORMAL ? 'closed' : 'uncertain', closeReason);
   }
 
   /** Retire one runtime's media without changing HomeKit's explicit configuration or privacy choices. */
@@ -288,7 +335,7 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
     this.ready = undefined;
     offer.prepared.dispose();
     this.setMotionSafely(false);
-    this.report(offer, 'not-requested');
+    this.report(offer, 'not-requested', undefined, 'offer-expired');
   }
 
   private cancelPending(): void {
@@ -296,7 +343,7 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
     if (this.offerTimer) globalThis.clearTimeout(this.offerTimer);
     this.offerTimer = undefined;
     const offer = this.ready; this.ready = undefined;
-    if (offer) { offer.prepared.dispose(); this.setMotionSafely(false); this.report(offer, 'cancelled'); }
+    if (offer) { offer.prepared.dispose(); this.setMotionSafely(false); this.report(offer, 'cancelled', undefined, 'delivery-invalidated'); }
   }
   private isCurrent(current?: () => boolean): boolean {
     try { return current?.() ?? true; }
@@ -304,14 +351,14 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
   }
   private cancelStream(): void {
     const stream = this.stream;
-    if (stream) this.finishStream(stream, 'cancelled');
+    if (stream) this.finishStream(stream, 'cancelled', 'delivery-invalidated');
   }
-  private finishStream(stream: RecordingStream, outcome: NativeRecordingDeliveryOutcome): void {
+  private finishStream(stream: RecordingStream, outcome: NativeRecordingDeliveryOutcome, reason?: NativeRecordingDeliveryReason): void {
     if (this.stream !== stream) return;
     this.stream = undefined; stream.owner.abort();
     if (this.acknowledgementTimer) globalThis.clearTimeout(this.acknowledgementTimer);
     this.acknowledgementTimer = undefined;
-    stream.prepared?.dispose(); this.setMotionSafely(false); this.report(stream, outcome, stream.finalSent);
+    stream.prepared?.dispose(); this.setMotionSafely(false); this.report(stream, outcome, stream.finalSent, reason);
   }
   private setMotion(active: boolean): void {
     if (this.motion === active) return;
@@ -322,8 +369,10 @@ export class NativeRecordingDelegate implements CameraRecordingDelegate {
     try { void Promise.resolve(this.options.policyChanged?.(this.policy)).catch(() => undefined); }
     catch { /* Local privacy fences are already applied. */ }
   }
-  private report(offer: Pick<Offer, 'metadata'> | undefined, outcome: NativeRecordingDeliveryOutcome, finalSent?: boolean): void {
-    try { void Promise.resolve(this.options.deliveryOutcome?.({ metadata: offer?.metadata, outcome, ...(finalSent !== undefined ? { finalSent } : {}) })).catch(() => undefined); }
+  private report(offer: Pick<Offer, 'metadata'> | undefined, outcome: NativeRecordingDeliveryOutcome, finalSent?: boolean,
+    reason?: NativeRecordingDeliveryReason): void {
+    try { void Promise.resolve(this.options.deliveryOutcome?.({ metadata: offer?.metadata, outcome,
+      ...(finalSent !== undefined ? { finalSent } : {}), ...(reason ? { reason } : {}) })).catch(() => undefined); }
     catch { /* Observers cannot retain media resources. */ }
   }
 }

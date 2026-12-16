@@ -55,7 +55,7 @@ import { nativeRecordingDevicePolicy, resolveNativeRecordingConfig, type NativeR
   type NativeRecordingDeviceOverride, type NativeRecordingPolicyConfig } from './native-recording-config';
 import { NativeRecordingMemoryBudget, isNativeRecordingPreparationPhase, isRecordingFailureCode, isRecordingOutputFailure,
   type NativeRecordingPreparationOptions } from './accessories/native-recording-preparation';
-import type { NativeRecordingPolicy, NativeRecordingDeliveryEvent } from './accessories/native-recording-delegate';
+import { isNativeRecordingDeliveryReason, type NativeRecordingPolicy, type NativeRecordingDeliveryEvent } from './accessories/native-recording-delegate';
 import { BLINK_FIREBASE_CLIENT, BLINK_NOTIFICATION_APP_VERSION } from './blink-api/fcm-config';
 import type { NativeMotionDevice } from './blink-api/motion-events';
 import { redactDiagnosticText } from './blink-api/redaction';
@@ -643,6 +643,7 @@ export class BlinkCamerasPlatform implements DynamicPlatformPlugin {
         const details = [camera && `camera=${JSON.stringify(camera)}`, flow,
           Number.isSafeInteger(context?.attempt) && `attempt=${context!.attempt}`,
           typeof context?.finalSent === 'boolean' && `final-fragment=${context.finalSent}`,
+          isNativeRecordingDeliveryReason(context?.reason) && `reason=${context.reason}`,
           ...eligibilityDetails,
           isNativeRecordingPreparationPhase(phase) && `phase=${phase}`,
           isRecordingFailureCode(workerCode) && `worker=${workerCode}`,

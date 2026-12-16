@@ -10,12 +10,17 @@ const configuration = (): CameraRecordingConfiguration => ({
   audioCodec: { type: 0, samplerate: 1, audioChannels: 1, bitrateMode: 0, bitrate: 32 },
 });
 const source: NativeRecordingSource = { filePath: '/private/unused/file.mp4', expectedBytes: 1, expectedSha256: 'a'.repeat(64) };
-function bundle(selected = configuration(), audioActive = false): PreparedNativeRecording {
+function bundle(selected = configuration(), audioActive = false, durations = [1000, 500]): PreparedNativeRecording {
   let disposed = false;
   const initialization = Buffer.from('initialization');
-  const fragments = [{ data: Buffer.from('fragment-1'), startMs: 0, durationMs: 1000 },
-    { data: Buffer.from('fragment-2'), startMs: 1000, durationMs: 500 }];
-  return { initialization, fragments, configuration: selected, audioActive, bytes: 34, durationMs: 1500,
+  let durationMs = 0;
+  const fragments = durations.map((duration, index) => {
+    const fragment = { data: Buffer.from(`fragment-${index + 1}`), startMs: durationMs, durationMs: duration };
+    durationMs += duration;
+    return fragment;
+  });
+  const bytes = fragments.reduce((total, fragment) => total + fragment.data.length, initialization.length);
+  return { initialization, fragments, configuration: selected, audioActive, bytes, durationMs,
     sourceSha256: 'a'.repeat(64), preparedSha256: 'b'.repeat(64), get disposed() { return disposed; },
     dispose: jest.fn(() => { if (disposed) return; disposed = true; initialization.fill(0); for (const fragment of fragments) fragment.data.fill(0); }) };
 }
@@ -35,10 +40,21 @@ describe('finite native recording delegate', () => {
     const delegate = new NativeRecordingDelegate({ preparation: { admit: work => work() }, HDSProtocolError,
       prepare, readyMotion, deliveryOutcome, policyChanged, offerTimeoutMs: 1000, acknowledgementTimeoutMs: 1000, ...overrides });
     delegates.push(delegate);
-    const enable = () => { delegate.updateRecordingConfiguration(configuration()); delegate.updateRecordingActive(true); };
+    const enable = (selected = configuration()) => { delegate.updateRecordingConfiguration(selected); delegate.updateRecordingActive(true); };
     const metadata = (id = 'clip-1'): NativeRecordingDeliveryMetadata => ({ jobId: 'job-' + id, clipIdentity: id,
       capturedAt: '2026-11-09T05:59:00+00:00', policyEpoch: delegate.policy.epoch });
     return { delegate, prepare, prepared, readyMotion, deliveryOutcome, policyChanged, enable, metadata };
+  }
+
+  async function offerFragments(durations: number[], fragmentLength = 4000, iFrameInterval = fragmentLength) {
+    const selected = configuration();
+    selected.mediaContainerConfiguration.fragmentLength = fragmentLength;
+    selected.videoCodec.parameters.iFrameInterval = iFrameInterval;
+    const prepared = bundle(selected, false, durations);
+    const f = setup({ prepare: async () => prepared });
+    f.enable(selected);
+    await f.delegate.offerDownloaded(source, f.metadata());
+    return { ...f, bundle: prepared };
   }
 
   it('starts disabled and performs no preparation or trigger work until HomeKit has enabled a configuration', async () => {
@@ -107,8 +123,13 @@ describe('finite native recording delegate', () => {
         const stream = f.delegate.handleRecordingStreamRequest(50);
         if (phase === 'streaming') expect((await stream.next()).value?.data.toString()).toBe('initialization');
         current = false;
-        if (phase === 'ready') await expect(stream.next()).rejects.toMatchObject({ reason: HDSProtocolSpecificErrorReason.NOT_ALLOWED });
-        else await expect(stream.next()).rejects.toThrow();
+        if (phase === 'ready') {
+          await expect(stream.next()).rejects.toMatchObject({ reason: HDSProtocolSpecificErrorReason.NOT_ALLOWED });
+          expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'request-rejected', reason: 'offer-revoked' }));
+        } else {
+          await expect(stream.next()).rejects.toThrow();
+          expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'uncertain', reason: 'generator-error' }));
+        }
         expect(f.readyMotion).toHaveBeenLastCalledWith(false);
       }
       expect(value.disposed).toBe(true);
@@ -136,7 +157,7 @@ describe('finite native recording delegate', () => {
     const request = f.delegate.handleRecordingStreamRequest(1).next();
     await expect(request).rejects.toBeInstanceOf(HDSProtocolError);
     await expect(request).rejects.toMatchObject({ reason: HDSProtocolSpecificErrorReason.CANCELLED });
-    expect(f.deliveryOutcome).toHaveBeenCalledWith({ metadata: undefined, outcome: 'request-rejected' });
+    expect(f.deliveryOutcome).toHaveBeenCalledWith({ metadata: undefined, outcome: 'request-rejected', reason: 'no-ready-offer' });
   });
 
   it('denies Home requests while recording is disabled', async () => {
@@ -144,6 +165,7 @@ describe('finite native recording delegate', () => {
     await expect(f.delegate.handleRecordingStreamRequest(1).next()).rejects.toMatchObject({
       reason: HDSProtocolSpecificErrorReason.NOT_ALLOWED,
     });
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'policy-disabled' }));
     expect(f.readyMotion).not.toHaveBeenCalled();
   });
 
@@ -170,6 +192,89 @@ describe('finite native recording delegate', () => {
     expect(f.delegate.available).toBe(true);
   });
 
+  it('sends a short clip ending at the opening budget immediately, including its sub-second final fragment', async () => {
+    const f = await offerFragments([1000, 1000, 1000, 800]);
+    const stream = f.delegate.handleRecordingStreamRequest(12);
+    const startedAt = globalThis.performance.now();
+    const packets = [await stream.next(), await stream.next(), await stream.next(), await stream.next(), await stream.next()];
+    expect(packets.map(packet => packet.value?.data.toString())).toEqual(['initialization', 'fragment-1', 'fragment-2', 'fragment-3', 'fragment-4']);
+    expect(packets.map(packet => packet.value?.isLast)).toEqual([false, false, false, false, true]);
+    expect(globalThis.performance.now()).toBe(startedAt);
+    await stream.return(undefined);
+    f.delegate.acknowledgeStream(12);
+    expect(f.delegate.available).toBe(true);
+  });
+
+  it('bounds a 59.5-second clip by video end time and paces its short final fragment', async () => {
+    const f = await offerFragments([...Array<number>(59).fill(1000), 500]);
+    const stream = f.delegate.handleRecordingStreamRequest(13);
+    await stream.next();
+    for (let index = 1; index <= 3; index++) expect((await stream.next()).value?.isLast).toBe(false);
+    jest.setSystemTime(Date.now() + 60_000);
+    let priorDeadline = 0;
+    for (let index = 4; index <= 60; index++) {
+      const deadline = index === 60 ? 55_700 : index * 1000 - 3800;
+      let emitted = false;
+      const next = stream.next().then(packet => { emitted = true; return packet; });
+      await jest.advanceTimersByTimeAsync(deadline - priorDeadline - 1);
+      expect(emitted).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect((await next).value).toEqual({ data: Buffer.from(`fragment-${index}`), isLast: index === 60 });
+      priorDeadline = deadline;
+    }
+    expect((await stream.next()).done).toBe(true);
+    f.delegate.acknowledgeStream(13);
+    expect(f.bundle.disposed).toBe(true);
+  });
+
+  it.each([3800, 3801, Number.NaN])('keeps the start deadline for an exact-budget, long held, or unknown-duration fragment (%s ms)', async durationMs => {
+    const f = await offerFragments([1000, durationMs]);
+    const stream = f.delegate.handleRecordingStreamRequest(14);
+    await stream.next(); await stream.next();
+    let emitted = false;
+    const final = stream.next().then(packet => { emitted = true; return packet; });
+    await jest.advanceTimersByTimeAsync(999);
+    expect(emitted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect((await final).value?.isLast).toBe(true);
+    await stream.return(undefined);
+    f.delegate.acknowledgeStream(14);
+  });
+
+  it('uses the shorter negotiated interval and preserves start deadlines when the budget is one second', async () => {
+    const f = await offerFragments([500, 500], 4000, 1200);
+    const stream = f.delegate.handleRecordingStreamRequest(15);
+    await stream.next(); await stream.next();
+    let emitted = false;
+    const final = stream.next().then(packet => { emitted = true; return packet; });
+    await jest.advanceTimersByTimeAsync(499);
+    expect(emitted).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    expect((await final).value?.isLast).toBe(true);
+    await stream.return(undefined);
+    f.delegate.acknowledgeStream(15);
+  });
+
+  it('checks policy between unpaced opening packets and stops a paced fragment on HAP abort', async () => {
+    const f = await offerFragments([1000, 1000]);
+    const immediate = f.delegate.handleRecordingStreamRequest(16);
+    await immediate.next(); await immediate.next();
+    f.delegate.updateCameraActive(false);
+    await expect(immediate.next()).rejects.toThrow('permission was revoked');
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'cancelled', finalSent: false }));
+    expect(f.bundle.disposed).toBe(true);
+
+    const g = await offerFragments([1000, 1000, 1000, 1000]);
+    const controller = new globalThis.AbortController();
+    const paced = g.delegate.handleRecordingStreamRequest(17, controller.signal);
+    await paced.next(); await paced.next(); await paced.next(); await paced.next();
+    const pending = paced.next(); await jest.advanceTimersByTimeAsync(199);
+    controller.abort();
+    expect((await pending).done).toBe(true);
+    expect(g.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'cancelled', finalSent: false }));
+    expect(g.bundle.disposed).toBe(true);
+  });
+
   it('reports finite transfer completion once when Home acknowledges before the generator resumes', async () => {
     const f = setup(); f.enable(); await f.delegate.offerDownloaded(source, f.metadata());
     const stream = f.delegate.handleRecordingStreamRequest(8);
@@ -191,6 +296,7 @@ describe('finite native recording delegate', () => {
     f.delegate.acknowledgeStream(1);
     expect(f.prepared[0].disposed).toBe(false);
     await expect(f.delegate.handleRecordingStreamRequest(2).next()).rejects.toMatchObject({ reason: HDSProtocolSpecificErrorReason.BUSY });
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith({ metadata: f.metadata(), outcome: 'request-rejected', reason: 'stream-busy' });
     f.delegate.closeRecordingStream(1, 0);
     expect((await stream.next()).done).toBe(true);
   });
@@ -256,7 +362,28 @@ describe('finite native recording delegate', () => {
     const pending = stream.next(); f.delegate.closeRecordingStream(1, 0);
     expect((await pending).done).toBe(true);
     expect(f.prepared[0].disposed).toBe(true);
-    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'closed' }));
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'closed', finalSent: false, reason: 'hap-close-normal' }));
+  });
+
+  it.each([
+    [HDSProtocolSpecificErrorReason.CANCELLED, 'hap-close-cancelled'],
+    [HDSProtocolSpecificErrorReason.TIMEOUT, 'hap-close-timeout'],
+    [undefined, 'hap-close-unspecified'],
+    [99 as HDSProtocolSpecificErrorReason, 'hap-close-unknown'],
+  ] as const)('records unacknowledged HAP close %s after the final fragment yield', async (code, reason) => {
+    const f = setup(); f.enable(); await f.delegate.offerDownloaded(source, f.metadata());
+    const controller = new globalThis.AbortController();
+    const stream = f.delegate.handleRecordingStreamRequest(1, controller.signal);
+    await stream.next(); await stream.next();
+    const final = stream.next(); await jest.advanceTimersByTimeAsync(1000);
+    expect((await final).value?.isLast).toBe(true);
+    controller.abort();
+    f.delegate.closeRecordingStream(1, code);
+    await stream.return(undefined);
+    f.delegate.acknowledgeStream(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(f.deliveryOutcome.mock.calls.map(([event]) => event.outcome)).toEqual(['requested', 'transfer-finished', 'uncertain']);
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ finalSent: true, reason }));
   });
 
   it('honors HAP cancellation during pacing and ignores late callbacks for the retired stream', async () => {
@@ -270,6 +397,7 @@ describe('finite native recording delegate', () => {
     expect((await final).done).toBe(true);
     expect(f.prepared[0].dispose).toHaveBeenCalledTimes(1);
     expect(f.deliveryOutcome.mock.calls.map(([event]) => event.outcome)).toEqual(['requested', 'cancelled']);
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ reason: 'hap-abort' }));
     await f.delegate.offerDownloaded(source, f.metadata('second'));
     f.delegate.closeRecordingStream(1, 0); f.delegate.acknowledgeStream(1);
     expect(f.delegate.snapshot().state).toBe('ready');
@@ -302,7 +430,7 @@ describe('finite native recording delegate', () => {
     expect(await f.delegate.offerDownloaded(source, f.metadata())).toEqual({ status: 'uncertain', reason: 'motion-publication-failed' });
     expect(await f.delegate.offerDownloaded(source, f.metadata())).toEqual({ status: 'not-offered', reason: 'duplicate' });
     expect(f.prepared[0].disposed).toBe(true);
-    expect(f.deliveryOutcome).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'uncertain' }));
+    expect(f.deliveryOutcome).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'uncertain', reason: 'motion-publication-failed' }));
   });
 
   it('handles immediate policy revocation from the ready observer without retaining media or a false ready result', async () => {
@@ -322,6 +450,7 @@ describe('finite native recording delegate', () => {
     } finally { clock.mockRestore(); }
     await jest.advanceTimersByTimeAsync(1_000);
     expect(f.deliveryOutcome.mock.calls.map(([event]) => event.outcome)).toEqual(['not-requested', 'request-rejected']);
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith({ metadata: f.metadata(), outcome: 'request-rejected', reason: 'offer-expired' });
     expect(f.prepared[0].disposed).toBe(true);
   });
 
@@ -335,7 +464,7 @@ describe('finite native recording delegate', () => {
     const stream = f.delegate.handleRecordingStreamRequest(1); await stream.next(); await stream.next();
     const final = stream.next(); await jest.advanceTimersByTimeAsync(1000); await final; await stream.next();
     await jest.advanceTimersByTimeAsync(1000);
-    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'uncertain' }));
+    expect(f.deliveryOutcome).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'uncertain', finalSent: true, reason: 'ack-wait-expired' }));
     expect(f.prepared[1].disposed).toBe(true);
     expect(await f.delegate.offerDownloaded(source, f.metadata())).toMatchObject({ status: 'not-offered', reason: 'duplicate' });
   });

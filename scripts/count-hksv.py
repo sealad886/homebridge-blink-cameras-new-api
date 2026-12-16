@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count Blink recording transfers and HomeKit acknowledgments in a Homebridge log."""
+"""Count Blink recording final fragment yields and HomeKit acknowledgments in a Homebridge log."""
 
 import argparse
 from collections import Counter
@@ -15,10 +15,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 STAMP = re.compile(rb"^\[(\d{1,2}/\d{1,2}/\d{4}, \d{1,2}:\d\d:\d\d)\]")
 ANSI = re.compile(rb"\x1b\[[0-9;]*[A-Za-z]")
-EVENT = re.compile(rb"\[NativeRecording\] home-(requested|transfer-finished|transport-acknowledged|closed|uncertain|cancelled)(?=\s|$)")
+EVENT = re.compile(rb"\[NativeRecording\] home-(requested|request-rejected|transfer-finished|transport-acknowledged|closed|uncertain|cancelled|not-requested)(?=\s|$)")
 METADATA = re.compile(rb'(?: +camera=("(?:[^"\\]|\\.)*"))?(?: +(flow-[a-f0-9]{10})\b)?')
+REASON = re.compile(rb"(?: +final-fragment=(?:true|false))? +reason=([a-z-]{1,40})(?=\s|$)")
 OUTCOMES = {"transport-acknowledged": "Acknowledged", "closed": "Closed",
-            "uncertain": "Uncertain", "cancelled": "Cancelled"}
+            "uncertain": "Uncertain", "cancelled": "Cancelled", "not-requested": "Offer expired",
+            "request-rejected": "Request rejected"}
 PI_LOG = "/var/lib/homebridge/homebridge.log"
 
 
@@ -47,13 +49,16 @@ def count(log, start, end, zone):
         if event and start <= timestamp < end:
             name = event[1].decode()
             counts[name] += 1
-            label, flow_id = METADATA.match(line, event.end()).groups()
+            metadata = METADATA.match(line, event.end())
+            label, flow_id = metadata.groups()
+            reason = REASON.match(line, metadata.end())
             flow = flow_id.decode() if flow_id else None
-            transfer = active.get(flow) if flow else None
+            rejected = name == "request-rejected"
+            transfer = active.get(flow) if flow and not rejected else None
             if transfer is None or name == "requested":
                 transfer = {"flow": flow or "-", "status": "Requested"}
                 transfers.append(transfer)
-                if flow:
+                if flow and not rejected:
                     active[flow] = transfer
             if label and "camera" not in transfer:
                 try:
@@ -66,11 +71,14 @@ def count(log, start, end, zone):
                         transfer["camera"] = camera
             if name in OUTCOMES:
                 transfer.update(status=OUTCOMES[name], ended=timestamp)
-                active.pop(flow, None)
+                if reason:
+                    transfer["reason"] = reason[1].decode()
+                if not rejected:
+                    active.pop(flow, None)
             else:
                 transfer[name] = timestamp
                 if name == "transfer-finished":
-                    transfer["status"] = "Final fragment"
+                    transfer["status"] = "Final fragment yielded"
     return first, counts, transfers
 
 
@@ -79,7 +87,7 @@ def print_transfers(transfers, zone):
         return timestamp.astimezone(zone).strftime("%m-%d %H:%M:%S") if timestamp else "-"
 
     if transfers:
-        columns = ("Camera", "Flow", "Requested", "Final fragment", "Ended", "Outcome")
+        columns = ("Camera", "Flow", "Requested", "Final yield", "Ended", "Outcome")
         camera_width = max(len("Camera"), max(len(row.get("camera", "-")) for row in transfers))
         layout = f"{{:<{camera_width}}}  {{:<15}}  {{:<14}}  {{:<14}}  {{:<14}}  {{}}"
         print()
@@ -87,14 +95,14 @@ def print_transfers(transfers, zone):
         for row in transfers:
             print(layout.format(
                 row.get("camera", "-"), row["flow"], clock(row.get("requested")), clock(row.get("transfer-finished")),
-                clock(row.get("ended")), row["status"],
+                clock(row.get("ended")), row["status"] + (f" ({row['reason']})" if "reason" in row else ""),
             ))
 
 
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Counts log events, so retries can count again. An acknowledgment does not prove iCloud retention.",
+        epilog="Counts log events, so retries can count again. Final yield marks handoff to HAP. Only ACK records transport acknowledgment.",
     )
     parser.add_argument("log", nargs="?",
                         help="local log path, or - for stdin (default: read the Pi log over SSH)")
@@ -146,7 +154,7 @@ def main():
         print(f"Warning: log starts at {first.isoformat()}. The requested window is only partly covered.",
               file=sys.stderr)
     print(f"Window: {start.astimezone(zone).isoformat()} to {end.astimezone(zone).isoformat()}")
-    print(f"Transfers reaching the final fragment: {counts['transfer-finished']}")
+    print(f"Final fragments yielded to HAP: {counts['transfer-finished']}")
     print(f"HomeKit acknowledgments: {counts['transport-acknowledged']}")
     print_transfers(transfers, zone)
 
