@@ -52,7 +52,12 @@ export class FfmpegByteQueue {
 }
 export function packetAdler32(bytes: Buffer): number {
   let a = 0, b = 0;
-  for (const byte of bytes) { a = (a + byte) % 65521; b = (b + a) % 65521; }
+  // Adler-32's 5552-byte block keeps both sums within 32 bits before reduction.
+  for (let start = 0; start < bytes.length; start += 5552) {
+    const end = Math.min(start + 5552, bytes.length);
+    for (let index = start; index < end; index++) { a += bytes[index]; b += a; }
+    a %= 65521; b %= 65521;
+  }
   return (b * 65536 + a) >>> 0;
 }
 interface Header { numerator?: bigint; denominator?: bigint; type?: string; codec?: string; width?: number; height?: number; rate?: number; mono?: boolean; }
