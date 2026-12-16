@@ -120,11 +120,11 @@ Add a platform entry to your Homebridge `config.json`:
 | `mediaDebug` | No | `false` | Enable bounded, redacted streaming diagnostics; packet/NAL traces are omitted |
 | `maxStreams` | No | `1` | Max concurrent HomeKit streams per camera |
 | `enableAudio` | No | `true` | Allow camera audio for live viewing and HSV; Home recording-audio permission must also allow it |
-| `audioCodec` | No | `opus` | Preferred audio codec (`opus`, `pcma`, `pcmu`) |
-| `audioBitrate` | No | `32` | Audio bitrate (kbps) |
-| `outputQuality` | No | `auto` | System-wide output profile; see [quality profiles](streaming.md#input-and-output-quality) |
-| `softwareEncodingPreset` | No | `veryfast` | Balanced or optional `ultrafast` software encoding |
-| `videoBitrate` | No | - | Cap video bitrate (kbps) |
+| `audioCodec` | No | `opus` | Live-view audio codec (`opus`, `pcma`, `pcmu`). PCMA and PCMU use 8 kHz mono at 64 kbps. |
+| `audioBitrate` | No | `32` | Live-view Opus fallback bitrate (8–128 kbps) when Home supplies no bitrate |
+| `outputQuality` | No | `auto` | System-wide live-view output profile. See [quality profiles](streaming.md#input-and-output-quality). |
+| `softwareEncodingPreset` | No | `veryfast` | Live-view software encoding. Balanced (`veryfast`) or Low CPU (`ultrafast`). |
+| `videoBitrate` | No | - | Cap the live-view video bitrate (kbps) requested by Home |
 | `snapshotCacheTTL` | No | `60` | Snapshot cache duration (seconds); `0` requests fresh snapshots, subject to capture coalescing, failure backoff and provider busy fallback |
 | `persistSnapshotCache` | No | `false` | Keep the last snapshot indefinitely and expose a per-camera `Refresh Snapshot` switch in Home |
 | `excludeDevices` | No | - | Camera identities to hide; new editor selections use qualified type/ID values |
@@ -191,15 +191,15 @@ The public sensor is named `<camera display name> Motion Detected`, preserving
 its existing HomeKit service identity. Public motion reports when the push arrives.
 A separate internal recording trigger fires only after the finite local video is prepared,
 so Home does not wait for the Blink download on an open recording connection.
-In the current source, public motion and doorbell alerts require a notification
-time within the last 60 seconds. The existing Doorbell service receives
+Public motion and doorbell alerts require a notification time within the last
+60 seconds. The existing Doorbell service receives
 authenticated presses independently of motion visibility and clip discovery.
 
 `homeKitSecureVideo` defaults to `false`. The USB route needs a unique Sync
 Module association and working **native Local Storage** clips. Daily cloud
-backups on a USB drive are outside this route. The experimental cloud route in
-the current source accepts qualified `cloud_motion` notifications for discovered
-cameras, doorbells, and Minis. Live Blink cloud compatibility has yet to be
+backups on a USB drive are outside this route. The experimental cloud route
+accepts qualified `cloud_motion` notifications for discovered cameras,
+doorbells, and Minis. Live Blink cloud compatibility has yet to be
 demonstrated. Enable recording in both the plugin and Apple Home. Arm Blink and
 enable camera motion through the usual Blink controls.
 
@@ -209,8 +209,9 @@ Completed Blink clips are offered through their respective existing Home camera
 accessories after download and preparation. No replay accessory or live-feed
 replacement is needed. Existing accessory identities and pairing are retained.
 
-Start with one camera. Stable 2.0.1 and the 2.0.2 beta support per-camera
-clip queues. You can keep your pairing and existing 2.0.0 settings.
+Start with one camera. When upgrading from 2.0.1, keep your pairings and
+per-camera settings and review the
+[upgrade notes](native-recording-config-migration.md#upgrade-to-clip-lookback).
 
 1. In Blink, arm the system and enable motion detection for the camera. Trigger
    a new event and play the finished clip from **Local Storage** in the Blink app.
@@ -247,9 +248,11 @@ Verify each camera's recording and alert settings individually.
 
 ### Clip matching and scheduling
 
-In the current source, an authenticated motion notification schedules a scan
-for that camera. The first scan is eligible after **Initial Clip Discovery
-Delay**, normally 60 seconds. Each scan collects eligible unseen videos in
+An authenticated motion notification schedules a scan for that camera.
+Early and normal Blink alerts both qualify. The plugin leaves each camera's
+Blink notification preference as configured in Blink. The first scan is
+eligible after **Initial Clip Discovery Delay**, normally 60 seconds. Each
+scan collects eligible unseen videos in
 capture order. Its inclusive window runs from the later of the current Home
 recording permission start and the configured **Clip lookback** before the
 scan began, through the scan start. This can capture several saved videos,
@@ -274,9 +277,8 @@ and errors stay within the admitted route.
 A scan with no eligible clips or only pre-alert clips can schedule one shared
 follow-up for delayed listings. The configured retry delay, retry limit,
 routine catalog spacing, provider cooldown, and original job deadline
-still apply. Ready clips can be delivered while a follow-up is pending. The
-pilot uses motion notifications as acquisition triggers. Fresh authenticated
-presses alert the HomeKit Doorbell service separately.
+still apply. Ready clips can be delivered while a follow-up is pending.
+Fresh authenticated presses alert the HomeKit Doorbell service separately.
 
 ### Recoverable media and temporary storage
 
@@ -309,7 +311,7 @@ can continue. Home controls retention after the plugin offers a recording.
 | `retryIntervalSeconds` | `5` | Integer 1–300. Delay before another eligible discovery or local preparation attempt. |
 | `maxRetries` | `10` | Integer 0–100. Retry ceiling. Set to zero for one discovery attempt. Late-listing follow-up is capped at one even with a larger budget. |
 | `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | Optional integer 1–86400. How far before each scan's start to include unseen saved clips. |
-| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and, in the current source, for the account's cloud route. Integer 60–3600 on stable 2.0.1, or 0–3600 in the 2.0.2 beta and later. |
+| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and for the account's experimental cloud route. Integer 0–3600 in 2.1.0-rc.0. Stable 2.0.1 requires 60–3600. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Limits discovery work from the alert and queue delay from download admission before delivery. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |
@@ -319,7 +321,7 @@ Review lookback before opting in each camera. The plugin ignores the retired
 field, see the [configuration migration](native-recording-config-migration.md#upgrade-to-clip-lookback).
 
 Discovery can reuse a completed catalog. Setting **Minimum Catalog Refresh
-Interval** to zero removes routine spacing where the version supports it.
+Interval** to zero removes routine spacing.
 The retry delay and command limits still apply. After a provider refusal or a completed busy command, the cooldown starts
 at the greater of 60 seconds or the configured refresh interval. Repeated busy
 commands increase that delay up to four times the starting value. An uncertain

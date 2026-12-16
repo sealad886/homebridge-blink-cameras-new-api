@@ -52,7 +52,7 @@ still exist in process memory; this does not isolate a compromised Homebridge ho
 
 ### First live-view test
 
-For a first live-view test, keep **Current quality (Home chooses)** and the
+For a first live-view test, keep **Automatic (Home chooses)** and the
 default Opus codec. Audio supports mono Opus at 16/24 kHz, PCMA and PCMU at 8 kHz.
 Opus uses 10/20/40/60 ms packets and a 48 kHz RTP clock. AAC-ELD is removed from the offer;
 a controller retaining an old selection is refused before vendor allocation.
@@ -139,6 +139,12 @@ Home playback on the same host and settings after operator installation.
 Automatic H.264 passthrough is not enabled. Resource and latency acceptance require matched measurements;
 passing codec tests alone does not prove real-time performance.
 
+Recording preparation selects its own x264 preset. It uses ultrafast for
+Baseline and superfast for Main or High. The Live View software preset applies
+only to Live View. The recording encoder uses corrected Blink picture timing
+to preserve cadence, and the plugin paces fragments within Home's negotiated
+budget.
+
 ### Input and output quality
 
 Save settings through the [configuration workflow](configuration.md#via-homebridge-ui),
@@ -156,9 +162,11 @@ Dimensions remain exactly selected; unsupported dimensions still fail before
 vendor media work. Output receipts distinguish requested and effective FPS.
 Lower resolution/frame rate reduces encoding work, but improved playback is
 not established until measured on the installed release. 1080p/30 increases work.
-Audio remains independently negotiated and transcoded, including Opus
-packet duration, sample rate and separate RTP/SRTP packaging. Software encoding
-preset and bitrate remain separate controls.
+For live viewing, `videoBitrate` caps the video rate requested by Home. Opus
+uses Home's selected bitrate, packet duration, and sample rate. If Home supplies
+no bitrate, `audioBitrate` supplies the Opus fallback (32 kbps by default, with
+a range of 8–128 kbps). PCMA and PCMU use 8 kHz mono at a fixed 64 kbps.
+HomeKit Secure Video uses Home's independent recording audio and video selections.
 
 Input quality is **per camera only**, under `deviceSettingOverrides`:
 
