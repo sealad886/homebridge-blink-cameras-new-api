@@ -263,19 +263,20 @@ new install behavior. Do not copy an old dispatch into the release process.
 - [ ] Current-source review and automated release gates pass; all five rebuilt
   native workers and installed-package qualifications bind to the final source
   and immutable npm integrity. Preserve receipts beyond transient CI artifacts.
-- [ ] Accepted RC demonstrates the critical paths in the release guide and two
-  natural token refreshes. Use plugin fixtures for HomeKit Secure Video
-  acceptance. Keep the historical two-camera playback results with their
-  original backend and test scope.
+- [ ] Accepted RC demonstrates the critical paths in the release guide. Record
+  the auth scope comparison and, when required, two natural token refreshes. Use
+  plugin fixtures for HomeKit Secure Video acceptance. Keep the historical
+  two-camera playback results with their original backend and test scope.
 - [ ] Stable runtime matches the accepted RC except version/release notes.
   npm exact `2.0.0`, `latest`, source SHA, integrity, Git tag, published non-draft
   GitHub release and receipt agree.
 - [ ] Standard registry installation and child-bridge restart work. Confirm
   authentication, discovery, snapshots, and live video/audio on the accepted
   configuration. Record HomeKit Secure Video fixture results for the same source.
-- [ ] Stable is observed for at least 24 hours including one natural token
-  refresh, with outcomes and timestamps recorded. Reuse earlier evidence only
-  for demonstrably unchanged paths, stating its limits.
+- [ ] Stable is observed for at least 24 hours, with outcomes and timestamps
+  recorded. Include one natural token refresh when required by the release
+  guide. Reuse earlier evidence only for demonstrably unchanged paths, stating
+  its limits.
 - [ ] Recheck the official form, current verified alternatives and all six
   declarations against the final published package. Complete the draft's
   evidence placeholders; submit under the existing conditional authorization

@@ -207,7 +207,8 @@ the final package; complete the broader runtime storage-boundary review.]
   [PENDING: dated, sanitized acceptance record]
 - Fresh saved Home recording playback and stable observation:
   [PENDING: dated acceptance record, tested cameras/configuration, at least
-  24 hours and one natural token refresh; distinguish prior RC evidence]
+  24 hours, and the refresh evidence or auth scope comparison required by the
+  release guide. Distinguish prior RC evidence.]
 
 #### Known limits
 
