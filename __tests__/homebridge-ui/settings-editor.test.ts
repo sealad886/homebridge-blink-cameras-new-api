@@ -62,6 +62,45 @@ it('opens, discovers cameras and retries validation without notifying Homebridge
   expect(elements.get('draftStatus')!.dataset.state).toBe('clean');
 });
 
+it('stages the selected live and per-camera quality values through schema validation', async () => {
+  const validator = new SettingsValidator(() => undefined);
+  const { editor, elements, homebridge } = mount({}, payload => validator.validate(payload));
+  editor.setAccountReady(true); await tick(); await editor.draft.flush();
+  await editor.refreshInventory(); await editor.draft.flush();
+  const fields = elements.get('sectionFields')!;
+  const select = (key: string) => fields.querySelectorAll('select').find(input => input.dataset.setting === key)!;
+
+  editor.showSection(3);
+  const output = select('outputQuality');
+  expect(output.value).toBe('auto');
+  expect(output.children.map(option => option.value)).toEqual(['auto', '720p15', '360p15', '1080p30']);
+  editor.showSection(4);
+  const preset = select('softwareEncodingPreset'), codec = select('audioCodec');
+  expect(preset.value).toBe('veryfast');
+  expect(preset.children.map(option => option.value)).toEqual(['veryfast', 'ultrafast']);
+  expect(codec.value).toBe('opus');
+  expect(codec.children.map(option => option.value)).toEqual(['opus', 'pcma', 'pcmu']);
+  editor.showSection(1);
+  const camera = fields.querySelectorAll('details').find(item => item.querySelectorAll('p').some(text => text.textContent === 'camera:1'))!;
+  const label = camera.querySelectorAll('label').find(item => item.textContent === 'Camera Input Quality')!;
+  const source = camera.querySelectorAll('select').find(input => input.id === label.htmlFor)!;
+  expect(source.value).toBe('auto');
+  expect(source.children.map(option => option.value)).toEqual(['auto', 'saver', 'standard', 'best']);
+  expect(homebridge.updatePluginConfig).not.toHaveBeenCalled();
+
+  source.value = 'best'; source.handlers.change(); await editor.draft.flush();
+  editor.showSection(3);
+  const selectedOutput = select('outputQuality');
+  selectedOutput.value = '720p15'; selectedOutput.handlers.change(); await editor.draft.flush();
+  editor.showSection(4);
+  const selectedPreset = select('softwareEncodingPreset');
+  selectedPreset.value = 'ultrafast'; selectedPreset.handlers.change(); await editor.draft.flush();
+  expect(homebridge.updatePluginConfig).toHaveBeenLastCalledWith([expect.objectContaining({
+    outputQuality: '720p15', softwareEncodingPreset: 'ultrafast',
+    deviceSettingOverrides: [{ deviceIdentifier: 'camera:1', inputQuality: 'best' }],
+  })]);
+});
+
 it('dismisses the setup notice without staging or changing settings, and shows it on a new editor', async () => {
   const { editor, homebridge, elements } = mount({ extension: { keep: true } });
   await editor.draft.flush();

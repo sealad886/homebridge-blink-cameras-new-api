@@ -979,7 +979,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       const rate = codec === 'opus' ? this.getAudioSampleRate(audio.sample_rate) * 1000 : 8000;
       options.audio = { output: output(active.audioPort, active.audioSSRC, active.audioSRTP, audio.pt, audio.rtcp_interval),
         localPort: active.localAudioPort, codec, rate: rate as 8000 | 16000 | 24000,
-        bitrate: this.getAudioBitrate(audio.max_bit_rate) * 1000,
+        bitrate: codec === 'opus' ? this.getOpusBitrate(audio.max_bit_rate) * 1000 : 64000,
         ...(codec === 'opus' ? { packetTime: (audio.packet_time ?? 20) as 10 | 20 | 40 | 60 } : {}) };
     }
     return options;
@@ -998,7 +998,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     }
   }
 
-  private getAudioBitrate(requested: number): number {
+  private getOpusBitrate(requested: number): number {
     if (requested > 0) {
       return requested;
     }

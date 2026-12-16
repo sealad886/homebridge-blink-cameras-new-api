@@ -69,6 +69,7 @@ test('missing installation produces actionable fixed setup error without exposin
         '-i', 'pipe:0', '-f', 's16le', '-ar', String(rate), 'pipe:1'], { input: bytes, timeout: 5000, maxBuffer: 65536 });
       expect(sound.length).toBeGreaterThan(rate * 0.3 * 2); expect(sound.some(byte => byte !== 0)).toBe(true);
       expect(audio.every(p => p.data.length + 22 <= 1200)).toBe(true);
+      if (codec !== 'opus') expect(audio[0].data).toHaveLength(160);
       const difference = video[0].pts - (audio[0].pts + wrapped.paddingUs) - inputClockDifference(input, rate);
       expect(Number(difference < 0n ? -difference : difference)).toBeLessThanOrEqual(1);
     } finally { await session.stop(); }
@@ -87,10 +88,11 @@ test('missing installation produces actionable fixed setup error without exposin
       expect(pixels).toHaveLength(2 * 16 * 16 * 3); expect(pixels.some(byte => byte > 32)).toBe(true);
     } finally { await session.stop(); for (const packet of packets) packet.data.fill(0); }
   }, 10000);
-(ffmpeg ? test : test.skip).each([[0, 66], [1, 77], [2, 100]] as const)(
-  'honors negotiated H.264 profile %i in Low CPU mode', async (profile, spsProfile) => {
+(ffmpeg ? test : test.skip).each((['veryfast', 'ultrafast'] as const).flatMap(softwarePreset =>
+  ([[0, 66], [1, 77], [2, 100]] as const).map(([profile, spsProfile]) => [softwarePreset, profile, spsProfile] as const)))(
+  'honors negotiated H.264 profile with %s and profile %i', async (softwarePreset, profile, spsProfile) => {
     const selected = options();
-    selected.video = { ...selected.video, profile, softwarePreset: 'ultrafast' };
+    selected.video = { ...selected.video, profile, softwarePreset };
     const packets: Buffer[] = [];
     const session = await createExternalLiveCodec(selected, {
       packet: async packet => { packets.push(Buffer.from(packet.data)); },
@@ -191,3 +193,26 @@ test('arguments admit only pipes and numeric profiles, never controller keys or 
   const args = liveFfmpegArguments(options('opus')); expect(args).toContain('pipe:0'); expect(args.join(' ')).not.toMatch(/srtp|rtsp|https?:/);
   expect(args).toContain('pipe'); expect(args.join(' ')).toContain('showinfo@blink_source');
 });
+
+test.each([['opus', 16000, 'libopus'], ['pcma', 8000, 'pcm_alaw'], ['pcmu', 8000, 'pcm_mulaw']] as const)(
+  'maps %s and the live encoding preset to FFmpeg options', (codec, rate, encoder) => {
+    const selected = options(codec, rate);
+    for (const preset of ['veryfast', 'ultrafast'] as const) {
+      const args = liveFfmpegArguments({ ...selected, video: { ...selected.video, softwarePreset: preset } });
+      const flag = (name: string) => args[args.indexOf(name) + 1];
+      expect(flag('-preset')).toBe(preset);
+      expect(flag('-c:a')).toBe(encoder);
+      expect(flag('-ar')).toBe(String(rate));
+      expect(flag('-b:v')).toBe('100000');
+      expect(flag('-maxrate:v')).toBe('100000');
+      expect(flag('-bufsize:v')).toBe('200000');
+      if (codec === 'opus') {
+        expect(flag('-b:a')).toBe('24000');
+        expect(flag('-frame_duration')).toBe('20');
+      } else {
+        expect(args).not.toContain('-b:a');
+      }
+      if (codec === 'opus' && preset === 'ultrafast') expect(flag('-compression_level')).toBe('3');
+      else expect(args).not.toContain('-compression_level');
+    }
+  });

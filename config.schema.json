@@ -162,8 +162,8 @@
         "default": true
       },
       "audioCodec": {
-        "title": "Audio Codec",
-        "description": "Preferred audio codec for HomeKit streaming.",
+        "title": "Live-view audio codec",
+        "description": "Audio codec offered to Apple Home for live viewing. PCMA and PCMU use 8 kHz mono at 64 kbps.",
         "type": "string",
         "default": "opus",
         "oneOf": [
@@ -188,8 +188,8 @@
         ]
       },
       "audioBitrate": {
-        "title": "Audio Bitrate (kbps)",
-        "description": "Target audio bitrate for HomeKit streaming.",
+        "title": "Fallback Opus bitrate (kbps)",
+        "description": "Live-view Opus bitrate used when Apple Home supplies no bitrate. PCMA and PCMU have a fixed bitrate.",
         "type": "integer",
         "default": 32,
         "minimum": 8,
@@ -206,28 +206,28 @@
           "1080p30"
         ],
         "enumNames": [
-          "Current quality (Home chooses)",
-          "1280 × 720 at 15 fps",
-          "640 × 360 at 15 fps",
-          "1920 × 1080 at 30 fps"
+          "Automatic (Home chooses)",
+          "1280 × 720 up to 15 fps",
+          "640 × 360 up to 15 fps",
+          "1920 × 1080 up to 30 fps"
         ],
-        "description": "Picture preset for live viewing only. Apple Home chooses the HomeKit recording format."
+        "description": "Picture preset for live viewing. Fixed presets also allow a smaller stream for Apple Watch. Apple Home chooses the HomeKit recording format."
       },
       "videoBitrate": {
-        "title": "Max Video Bitrate (kbps)",
-        "description": "Cap the video bitrate (leave empty to use HomeKit defaults).",
+        "title": "Maximum live-view video bitrate (kbps)",
+        "description": "Caps Apple Home’s requested live-view video bitrate. Leave blank to use the rate requested by Home.",
         "type": "integer",
         "minimum": 300,
         "maximum": 8000
       },
       "softwareEncodingPreset": {
-        "title": "Software Stream Encoding",
-        "description": "Low CPU uses faster video encoding and lower Opus encoding complexity. It may reduce video/audio quality at the same bitrate.",
+        "title": "Live-view software encoding",
+        "description": "Low CPU uses faster H.264 encoding and lower Opus encoding complexity for live viewing. It may reduce picture and sound quality at the same bitrate.",
         "type": "string",
         "default": "veryfast",
         "oneOf": [
           {
-            "title": "Balanced (current default)",
+            "title": "Balanced (default)",
             "enum": [
               "veryfast"
             ]
