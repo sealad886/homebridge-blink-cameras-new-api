@@ -98,7 +98,16 @@ private when sharing results.
 | Clip plays in Blink | Find the motion event and `catalog-requested` or a reused catalog in the plugin log. Check the camera, timestamps, and permissions below. |
 | `downloaded` | The source reached Homebridge. Check preparation and FFmpeg diagnostics. |
 | `offered` | The plugin published the local clip. A hub request can start transport. If the offer expires or closes, the plugin advances the queue. |
-| Final fragment logged or stream closed | Open the saved event and let playback advance. Look near delivery time as well as capture time. Home can save a clip even if the plugin logs an early normal close or sees no acknowledgment. |
+| Final fragment logged or stream closed | Check the camera's timeline around both Blink capture time and Home delivery time. If a saved event appears, open it and let playback advance. If none appears, check the logs and recording options below. |
+
+If no saved event appears, look for `home-*` entries for that clip in the
+Homebridge log. Inspect the `reason=` value when present. For example,
+`hap-close-cancelled` reports a cancelled stream, and `ack-wait-expired` means
+the plugin stopped waiting for the hub's acknowledgment. These transport
+outcomes leave retention unknown. Follow the
+[recording lifecycle diagnostics](debug_logging_spec.md#push-and-homekit-secure-video-lifecycle),
+check **Recording Options** for the active Home or Away mode, then test a
+fresh motion event with **Any Motion**.
 
 A scan with only pre-alert videos or no eligible videos
 can schedule one follow-up within the configured limits. Keep the normal

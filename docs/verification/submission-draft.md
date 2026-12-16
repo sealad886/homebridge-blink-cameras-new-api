@@ -214,8 +214,9 @@ the final package; complete the broader runtime storage-boundary review.]
 
 This uses private Blink interfaces, which can change without notice. Live-account
 evidence currently covers an EU account; other regions have static contract and
-automated routing coverage. Automatic doorbell ring delivery and two-way talk
-are not implemented. Recording requires completed native Local Storage clips,
+automated routing coverage. A fresh, authenticated Blink doorbell press emits
+a HomeKit `SINGLE_PRESS` event independently of public motion and recording.
+Two-way talk remains unavailable. Recording requires completed native Local Storage clips,
 appropriate plugin and Apple Home settings, and Apple prerequisites. Unsupported
 or malformed media may be rejected; a bounded recovery may substitute silence
 when video is recoverable and source audio is not. Apple Home controls retention

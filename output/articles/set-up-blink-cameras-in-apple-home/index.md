@@ -18,8 +18,9 @@ The screenshots use synthetic camera data.
 
 HomeKit recording is off by default. It offers completed native Blink USB
 clips to Apple Home after download and preparation. Open and play the saved
-event in Home to confirm recording. Two-way talk and automatic Blink doorbell
-ring delivery remain unavailable.
+event in Home to confirm recording. A fresh, authenticated Blink doorbell press
+sends a single-press event to Apple Home even when public motion or recording
+is disabled. Two-way talk remains unavailable.
 
 ## 1. Check your installation
 
