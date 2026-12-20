@@ -114,6 +114,8 @@ it.each([
   ['embedded CR', metadataDiagnostic.replace('no frame!', 'no\r frame!'), false, false],
   ['double CR', metadataDiagnostic.replaceAll('\n', '\r\r\n'), false, false],
   ['unknown CRLF', metadataDiagnostic.replaceAll('\n', '\r\n') + 'unknown diagnostic\r\n', false, false],
+  ['recoverable H.264 diagnostic', metadataDiagnostic + '[h264 @ 0x123] error while decoding MB 0 0, bytestream -3\n', false, true],
+  ['recoverable H.264 diagnostic with unknown stderr', '[h264 @ 0x123] error while decoding MB 0 0, bytestream -3\nunknown\n', false, false],
   ['excess CRLF', metadataDiagnostic.replaceAll('\n', '\r\n').repeat(2), false, false],
   ['maximum LF line', maximumMetadataLine + '\n', false, true],
   ['overlong CRLF wire line', maximumMetadataLine + '\r\n', false, false],

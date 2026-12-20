@@ -73,10 +73,11 @@ class LiveCodec implements ExternalLiveCodec {
     const child = this.#child;
     let timeBase: [number, number] = [0, 1], firstPts: bigint | undefined, observed = false, sourceComplete = false, tail = '';
     child.stderr?.on('data', (bytes: Buffer) => {
+      if (sourceComplete || !callbacks.sourceInfo) return;
       // Only numeric pre-scale source observations survive; all other stderr is discarded.
       const text = tail + bytes.toString('utf8'); const lines = text.split('\n'); tail = lines.pop()!.slice(-2048);
       for (const line of lines) {
-        if (sourceComplete || line.length > 2048 || !line.includes('[showinfo@blink_source @')) continue;
+        if (line.length > 2048 || !line.includes('[showinfo@blink_source @')) continue;
         const base = /config in time_base:\s*(\d+)\/(\d+)/.exec(line);
         if (base && Number(base[1]) > 0 && Number(base[1]) <= 1000000 && Number(base[2]) > 0 && Number(base[2]) <= 1000000) timeBase = [Number(base[1]), Number(base[2])];
         const size = /\bs:(\d+)x(\d+)\s/.exec(line);
@@ -92,8 +93,9 @@ class LiveCodec implements ExternalLiveCodec {
             firstPts ??= pts;
           }
           if (observed && !sourceComplete) continue; observed = true;
-          try { callbacks.sourceInfo?.({ width: Number(size[1]), height: Number(size[2]), fpsNumerator: numerator, fpsDenominator: denominator }); }
+          try { callbacks.sourceInfo({ width: Number(size[1]), height: Number(size[2]), fpsNumerator: numerator, fpsDenominator: denominator }); }
           catch { this.#failed = true; this.#cancel.abort(); }
+          if (sourceComplete) return;
         }
       }
     });

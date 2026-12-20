@@ -296,7 +296,7 @@ function audioConversionDiagnostic(line: string): 'audio' | 'related' | undefine
       line === "Failed to set value '0:a:0' for option 'map': Invalid argument") return 'audio';
   // AAC codec detail text varies by damaged bitstream. Its bounded component
   // prefix is related evidence, but a failed operation above must still prove
-  // the audio cause. Unknown components and all video errors remain terminal.
+  // the audio cause. Unknown components and video errors rule out audio recovery.
   if (new RegExp(`^\\[aac @ ${address}\\] [\\x20-\\x7e]+$`).test(line) ||
       new RegExp(`^${decoder}(?:Task finished with error code: -[0-9]+|Terminating thread with return code -[0-9]+) \\(${error}\\)$`).test(line) ||
       ["Stream map '' matches no streams.", "To ignore this, add a trailing '?' to the map.",
@@ -304,7 +304,7 @@ function audioConversionDiagnostic(line: string): 'audio' | 'related' | undefine
   return undefined;
 }
 
-/** Only these fixed decoder errors are tolerated, and only for prevalidated empty SEI access units. */
+/** Track bounded stderr and budget fixed metadata errors against prevalidated empty SEI access units. */
 function observeMetadataErrors(stream: Readable, expected: () => number, videoStreamIndex: number, classifyAudio = false) {
   if (!Number.isInteger(videoStreamIndex) || videoStreamIndex < 0 || videoStreamIndex > 7) failure('MEDIA');
   const submitted = new RegExp(`^\\[vist#0:${videoStreamIndex}/h264 @ (?:0x)?[0-9a-fA-F]+\\](?: \\[dec:h264 @ (?:0x)?[0-9a-fA-F]+\\])? Error submitting packet to decoder: Invalid data found when processing input$`);
@@ -324,8 +324,9 @@ function observeMetadataErrors(stream: Readable, expected: () => number, videoSt
       else if (/^\[h264 @ (?:0x)?[0-9a-fA-F]+\] no frame!$/.test(line)) noFrame++;
       else if (submitted.test(line)) submission++;
       else {
-        invalid = true;
-        videoDecoderFailure ||= /^\[h264 @ (?:0x)?[0-9a-fA-F]+\] /.test(line);
+        const videoDiagnostic = /^\[h264 @ (?:0x)?[0-9a-fA-F]+\] [\x20-\x7e]+$/.test(line);
+        invalid ||= !videoDiagnostic;
+        videoDecoderFailure ||= videoDiagnostic;
         const category = classifyAudio ? audioConversionDiagnostic(line) : undefined;
         if (category === 'audio') audioFailure = true; else if (category !== 'related') otherFailure = true;
       }
@@ -334,7 +335,8 @@ function observeMetadataErrors(stream: Readable, expected: () => number, videoSt
   });
   const decoderBudgetExceeded = () => noFrame > expected() || submission > expected();
   const metadataValid = () => !tail && missing <= expected() * 2 && !decoderBudgetExceeded();
-  return { valid: () => !invalid && metadataValid(), audioFailed: () => audioFailure && !otherFailure && metadataValid(),
+  return { valid: (allowVideoDiagnostics = false) => !invalid && (allowVideoDiagnostics || !videoDecoderFailure) && metadataValid(),
+    audioFailed: () => audioFailure && !otherFailure && metadataValid(),
     videoDecoderFailed: () => videoDecoderFailure, decoderBudgetExceeded };
 }
 
@@ -566,7 +568,8 @@ export async function convertExternalRecording(context: ExternalRecordingContext
     const code = await closed; context.signal.throwIfAborted();
     if (Date.now() >= context.deadline) failure('TIME_LIMIT');
     if (failed) failure('OUTPUT_LIMIT');
-    if (code !== 0 || !okay.valid() || !bytes) {
+    // Only successful conversion with output can defer video diagnostics to prepared media validation.
+    if (code !== 0 || !okay.valid(true) || !bytes) {
       if (code !== null && okay.audioFailed()) failure('AUDIO_DISCONTINUITY');
       const reason = code === null ? 'interrupted' : okay.videoDecoderFailed() ? 'video-decoder'
         : okay.decoderBudgetExceeded() ? 'video-metadata-budget' : !okay.valid() ? 'diagnostics' : code !== 0 ? 'exit' : 'empty-output';
