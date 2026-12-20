@@ -145,6 +145,12 @@ only to Live View. The recording encoder uses corrected Blink picture timing
 to preserve cadence, and the plugin paces fragments within Home's negotiated
 budget.
 
+Recording preparation can accept H.264 decoder diagnostics when FFmpeg exits
+successfully and the prepared recording passes the existing media validation.
+Unknown diagnostics, exceeded metadata error limits, and invalid or incomplete
+output still cause preparation to fail. Live View drains FFmpeg diagnostics
+throughout the session and stops parsing source details after measuring cadence.
+
 ### Input and output quality
 
 Save settings through the [configuration workflow](configuration.md#via-homebridge-ui),
