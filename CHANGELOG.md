@@ -9,6 +9,14 @@ tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
 
+## [2.1.1-alpha.0] - 2026-12-20
+
+### Fixed
+
+- Prepare HomeKit Secure Video recordings when FFmpeg reports H.264 decoder
+  diagnostics but completes successfully and the output passes media validation.
+- Stop parsing Live View source diagnostics once cadence has been measured.
+
 ## [2.1.0] - 2026-12-16
 
 The changes below are relative to 2.0.1.
