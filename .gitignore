@@ -1,4 +1,5 @@
 *.png
+!/src/homebridge-ui/public/plugin-icon.png
 *.code-workspace
 
 # Logs

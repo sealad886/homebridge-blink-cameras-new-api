@@ -45,7 +45,7 @@ const adapter = `<style>:root{--bs-primary:#b76a00;--bs-border-color:#a5a5a5}bod
  window.addEventListener('load',()=>api.dispatchEvent(new Event('ready')),{once:true});
 })();
 </script>`;
-const allowed = new Map([['/settings.css', ['settings.css', 'text/css']], ['/settings-state.js', ['settings-state.js', 'text/javascript']], ['/settings-ui.js', ['settings-ui.js', 'text/javascript']]]);
+const allowed = new Map([['/plugin-icon.png', ['plugin-icon.png', 'image/png']], ['/settings.css', ['settings.css', 'text/css']], ['/settings-state.js', ['settings-state.js', 'text/javascript']], ['/settings-ui.js', ['settings-ui.js', 'text/javascript']]]);
 // Check the generated adapter, not just the template literal or production files.
 const rendered = adapter + await readFile(new URL('index.html', publicPath), 'utf8');
 for (const [, code] of rendered.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/g)) if (code.trim()) new Script(code);

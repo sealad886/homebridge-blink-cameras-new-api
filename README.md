@@ -1,6 +1,6 @@
 ![Blink for Homebridge — Outdoor 4, Video Doorbell and Mini cameras](https://raw.githubusercontent.com/sealad886/homebridge-blink-cameras-new-api/main/docs/assets/header-editorial-brand-wordmarks.png)
 
-# Homebridge Blink Cameras
+# <img src="https://raw.githubusercontent.com/sealad886/homebridge-blink-cameras-new-api/main/src/homebridge-ui/public/plugin-icon.png" alt="" width="40" height="40"> Homebridge Blink Cameras
 
 Watch live video, arm Blink systems, and receive motion alerts in Apple Home.
 With a compatible Sync Module, you can also send saved Blink clips to HomeKit
