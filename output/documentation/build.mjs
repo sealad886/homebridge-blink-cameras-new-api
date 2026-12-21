@@ -143,7 +143,8 @@ export async function buildDocumentation(options = {}) {
     const target = sourceTarget(href, chapter);
     if (target.external) return;
     const relative = path.relative(root, target.absolute).split(path.sep).join('/');
-    if (!/^docs\/assets\/[^/]+\.(?:png|jpe?g|webp|svg)$/i.test(relative)
+    if (relative !== 'src/homebridge-ui/public/plugin-icon.png'
+      && !/^docs\/assets\/[^/]+\.(?:png|jpe?g|webp|svg)$/i.test(relative)
       && !/^output\/articles\/set-up-blink-cameras-in-apple-home\/images\/[^/]+\.(?:png|jpe?g|webp|svg)$/i.test(relative)) {
       throw new Error('Image is outside the public documentation asset allowlist: ' + relative);
     }
