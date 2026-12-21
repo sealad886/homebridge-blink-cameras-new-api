@@ -195,7 +195,7 @@ retain it under your recording policy. See [Apple's recording controls](https://
 ## Live video fails, stutters or stops
 
 Starting with `2.1.1-alpha.1`, `Stream preparation rejected` identifies the first
-blocking check. After a stream starts, `Private media transport failed` includes
+blocking check. During startup or playback, `Private media transport failed` includes
 a reason that helps distinguish a Blink command rejection, a TLS candidate
 failure, a remote close, and a local media interruption. Compare its timestamp
 with the authentication, first-media, and retirement events in the same stream.
