@@ -9,6 +9,30 @@ tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-21
+
+### Changes since 2.1.0
+
+- Auto now advertises 14 Live View modes so Apple devices can read both
+  720p and 1080p at 15 fps. Live View no longer offers 320×240 at 15 fps.
+  This may affect Apple Watch playback. Recording resolutions are unchanged.
+- Start Live View faster when the incoming stream allows a shorter FFmpeg
+  probe. Pace retries after a failure and attempt one replacement for a
+  silent authenticated stream when Blink confirms the previous command ended.
+- Give Live View priority over clip retrieval. Interrupted downloads can
+  restart from the beginning within their original retry limits.
+- Combine nearby motion alerts where possible and keep usable recordings
+  when FFmpeg reports recoverable H.264 errors.
+- Refresh setup and troubleshooting instructions and add the plugin icon
+  to settings and documentation.
+
+### Upgrade notes
+
+- Existing 2.1.0 settings remain valid. A recording delay of zero now means
+  60 seconds or half the maximum job age, whichever is shorter. Positive
+  delays and already scheduled jobs keep their previous timing.
+- Live View can still time out if Blink authenticates but sends no video.
+
 ## [2.1.1-alpha.3] - 2026-12-21
 
 ### Changed
