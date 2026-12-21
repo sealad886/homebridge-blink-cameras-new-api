@@ -561,13 +561,14 @@ describe('native recording FIFO', () => {
     const { coordinator, onJobFinished } = setup({ acquire });
     await coordinator.observe(event('head'));
     await coordinator.observe(event('related'));
+    await coordinator.observe(event('third'));
     await coordinator.observe(event('related', { cameraId: 'corner' }));
     await coordinator.observe(event('related', { moduleId: 'module-2' }));
     await jest.advanceTimersByTimeAsync(60_010);
 
     expect(acquire).toHaveBeenCalledTimes(2);
     expect(onJobFinished.mock.calls.map(([result]) => [result.observation.eventId, result.observation.cameraId, result.outcome]))
-      .toEqual([['related', 'entry', 'coalesced'], ['head', 'entry', 'retrieved']]);
+      .toEqual([['third', 'entry', 'coalesced'], ['related', 'entry', 'coalesced'], ['head', 'entry', 'retrieved']]);
     expect(coordinator.snapshot().queue.map(job => [job.observation.cameraId, job.observation.moduleId]))
       .toEqual([['corner', 'module-1'], ['entry', 'module-2']]);
   });

@@ -322,7 +322,8 @@ export class NativeRecordingCoordinator {
     // Busy cameras cannot extend this hold by continuing to send alerts.
     const holdUntil = Math.min(candidate.observation.occurredAt + this.initialDelayMs + Math.min(this.retryIntervalMs, 3000),
       this.deadline(candidate) - 1);
-    if (this.initialDelayMs && holdUntil > Date.now()) {
+    if (this.initialDelayMs && holdUntil > Date.now() && !candidate.attempts
+      && candidate.scanStartedAt === undefined && candidate.latestAlertAt === undefined) {
       const nextMaturity = this.queue.reduce((max, other) => {
         if (!this.canCoalesce(candidate, other)) return max;
         const readyAt = this.eligibleAt(other);
@@ -450,8 +451,7 @@ export class NativeRecordingCoordinator {
   }
 
   private canCoalesce(job: NativeRecordingJob, other: NativeRecordingJob): boolean {
-    return job !== other && !job.attempts && job.scanStartedAt === undefined && job.latestAlertAt === undefined
-      && !other.attempts && other.scanStartedAt === undefined && other.latestAlertAt === undefined
+    return job !== other && !other.attempts && other.scanStartedAt === undefined && other.latestAlertAt === undefined
       && other.observation.cameraId === job.observation.cameraId && other.observation.moduleId === job.observation.moduleId
       && other.cameraGeneration === job.cameraGeneration
       && (this.options.canCoalesce?.(job.observation, other.observation) ?? true);
