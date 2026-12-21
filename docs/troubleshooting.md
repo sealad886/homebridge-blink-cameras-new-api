@@ -3,7 +3,7 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed December 14, 2026.
+Reviewed for 2.1.1.
 
 Start with the checks below. For safe collection/redaction use the
 [diagnostic specification](debug_logging_spec.md) and the
@@ -45,7 +45,7 @@ state. Repeated requests join the same recovery attempt. Both accessories retain
 their identities after recovery; no re-pairing is needed.
 
 **If the router or Wi-Fi was offline**, first check the Homebridge host's
-connection. Version 2.1.0 retries discovery after a startup network failure.
+connection. The plugin retries discovery after a startup network failure.
 During normal operation, a single `Blink polling degraded` warning marks the
 first failed status check. A successful check clears the count. Only a
 confirmed outage produces a recovery message. See [polling diagnostics](debug_logging_spec.md#status-polling-and-recovery)
@@ -173,7 +173,10 @@ lookup starts after 60 seconds; catalog cooldown and queue contention can add
 delay. Home may place the entry at delivery time. `motionTimeout` only controls
 the public motion indication; it does not set the saved clip length.
 
-Preparation first repairs recoverable timing; a classified media fault receives
+An H.264 decoder warning alone does not mean the clip failed. Check whether
+the plugin prepared and offered the recording, then play it in Home.
+
+Preparation first repairs recoverable timing. A classified media fault receives
 one salvage pass within the original overall deadline. Normal logs identify
 `recovery=audio-clock`, `audio-silence` or `fragments` when those actions
 were actually used. Silence is a warning that the real video survived with degraded
@@ -194,7 +197,17 @@ retain it under your recording policy. See [Apple's recording controls](https://
 
 ## Live video fails, stutters or stops
 
-Starting with `2.1.1-alpha.1`, `Stream preparation rejected` identifies the first
+If Home shows **No Response**, close the viewer and wait 30 seconds before
+trying once more. After a failed start, the plugin can temporarily decline
+new requests to give the camera time to recover. Repeatedly opening the tile
+during that interval can generate more requests without reaching Blink.
+
+`first-media-timeout` means the connection opened but video never arrived in
+time. Live View can try one replacement connection if Blink confirms that the
+previous command ended. If the problem persists, check the camera in Blink
+with the Home viewer closed.
+
+`Stream preparation rejected` identifies the first
 blocking check. During startup or playback, `Private media transport failed` includes
 a reason that helps distinguish a Blink command rejection, a TLS candidate
 failure, a remote close, and a local media interruption. Compare its timestamp

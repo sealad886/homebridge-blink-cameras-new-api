@@ -1,6 +1,6 @@
 # Blink Debug Logging Specification
 
-Last reviewed December 14, 2026.
+Reviewed for 2.1.1.
 
 This spec defines bounded operational diagnostics for authentication, HTTP, and streaming while protecting sensitive data.
 
@@ -25,7 +25,7 @@ global logging is unnecessary for these messages.
 
 | Message | Interpretation |
 | --- | --- |
-| `Blink network unavailable during startup` | Version 2.1.0 retries discovery using the stored session. |
+| `Blink network unavailable during startup` | The plugin retries discovery using the stored session. |
 | `Blink polling degraded` | The first failed status check starts a count. The warning includes a redacted category such as `dns`, `timeout`, or `socket`. |
 | `Blink outage confirmed` | Blink is unavailable in Home. Ordinary polling confirms a fault after three consecutive failures. Startup or an explicit retry can report a fault sooner. |
 | `Blink outage recovered` | The connection recovered. The message includes elapsed time and a poll failure count, which can be zero after a startup fault. |
@@ -107,8 +107,10 @@ across diagnostic bundles.
 
 ## Streaming Diagnostics
 
-Operator settings, recording locations and codec behavior are owned by the
-[streaming guide](streaming.md).
+Use `mediaDebug` for a short [Live View test](troubleshooting.md#live-video-fails-stutters-or-stops).
+Note when you opened the camera and whether the picture moved. Turn the setting
+off after the test. Detailed messages have limits, so counting log lines can
+underestimate attempts. A STOP callback alone does not tell you who closed the viewer.
 
 - `mediaDebug` controls bounded parent diagnostic emission. Private worker stderr
   is drained and discarded; raw native/library errors never cross the public error surface.

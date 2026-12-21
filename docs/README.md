@@ -42,7 +42,7 @@ This map assigns one owner to each maintained topic. Update that owner first;
 use links elsewhere instead of copying procedures, settings tables or release
 decisions.
 
-Last reviewed December 14, 2026.
+Reviewed for 2.1.1.
 
 ## Current guides and sources
 
