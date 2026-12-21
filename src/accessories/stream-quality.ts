@@ -2,12 +2,16 @@
 export type OutputQualityProfile = 'auto' | '720p15' | '360p15' | '1080p30';
 export type VideoResolution = [number, number, number];
 
+// Keep all advertised modes in the first 255-byte video codec TLV Apple reads.
 const DEFAULT_RESOLUTIONS: VideoResolution[] = [
   [320, 180, 30], [320, 240, 30], [480, 270, 30], [480, 360, 30],
   [640, 360, 30], [640, 480, 30], [1280, 720, 30], [1920, 1080, 30],
-  [320, 180, 15], [320, 240, 15], [480, 270, 15], [480, 360, 15],
+  [320, 180, 15], [480, 270, 15],
   [640, 360, 15], [640, 480, 15], [1280, 720, 15], [1920, 1080, 15],
 ];
+
+// Controllers may still request this mode from cached advertisements.
+const SUPPORTED_AUTO_RESOLUTIONS: VideoResolution[] = [...DEFAULT_RESOLUTIONS, [480, 360, 15]];
 
 const FIXED_RESOLUTIONS: Record<Exclude<OutputQualityProfile, 'auto'>, VideoResolution> = {
   '720p15': [1280, 720, 15],
@@ -25,10 +29,10 @@ export function outputResolutions(profile: OutputQualityProfile): VideoResolutio
   const resolutions = profile === 'auto'
     ? DEFAULT_RESOLUTIONS
     : profile === '1080p30'
-      ? [FIXED_RESOLUTIONS[profile], [320, 240, 15] as VideoResolution]
+      ? [FIXED_RESOLUTIONS[profile]]
       : [FIXED_RESOLUTIONS[profile],
         [FIXED_RESOLUTIONS[profile][0], FIXED_RESOLUTIONS[profile][1], 30] as VideoResolution,
-        [320, 240, 15] as VideoResolution, [320, 240, 30] as VideoResolution];
+        [320, 240, 30] as VideoResolution];
   // Each controller owns its capability arrays; HAP must not mutate another camera.
   return resolutions.map(([width, height, fps]) => [width, height, fps]);
 }
@@ -43,7 +47,8 @@ export function isSupportedOutputVideo(
   video: { width: number; height: number; fps: number; level?: number },
 ): boolean {
   if (profile === '1080p30' && video.level !== 2) return false;
-  return outputResolutions(profile).some(([width, height, fps]) =>
+  const supported = profile === 'auto' ? SUPPORTED_AUTO_RESOLUTIONS : outputResolutions(profile);
+  return supported.some(([width, height, fps]) =>
     width === video.width && height === video.height && fps === video.fps);
 }
 

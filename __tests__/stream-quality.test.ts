@@ -17,24 +17,35 @@ const hap = realHap as unknown as HAP;
 const delegate = { prepareStream: jest.fn(), handleStreamRequest: jest.fn(), handleSnapshotRequest: jest.fn() };
 
 describe('System-wide output quality profiles', () => {
-  it('keeps the existing default capabilities including 720p/30 and 1080p/30', () => {
+  it('fits all auto modes in the first video codec TLV, including HD at both frame rates', () => {
     const resolved = resolveStreamingConfig();
     expect(resolved.video.outputQuality).toBe('auto');
     const options = createCameraControllerOptions(hap, delegate);
-    expect(options.streamingOptions.video.resolutions).toHaveLength(16);
+    const controller = new realHap.CameraController(options);
+    controller.constructServices();
+    const value = controller.streamManagements[0].getService()
+      .getCharacteristic(realHap.Characteristic.SupportedVideoStreamConfiguration).value;
+    expect(decode(Buffer.from(String(value), 'base64'))[1].length).toBeLessThanOrEqual(255);
+    expect(options.streamingOptions.video.resolutions).toHaveLength(14);
     expect(options.streamingOptions.video.resolutions).toEqual(expect.arrayContaining([
-      [1280, 720, 30], [1920, 1080, 30], [320, 240, 15],
+      [1280, 720, 30], [1920, 1080, 30], [320, 240, 30], [480, 270, 15], [1280, 720, 15], [1920, 1080, 15],
+      [480, 270, 30], [480, 360, 30],
     ]));
+    expect(options.streamingOptions.video.resolutions).not.toContainEqual([320, 240, 15]);
+    expect(isSupportedOutputVideo('auto', { width: 320, height: 240, fps: 15 })).toBe(false);
+    for (const height of [270, 360]) {
+      expect(isSupportedOutputVideo('auto', { width: 480, height, fps: 15 })).toBe(true);
+    }
   });
 
   it.each([
     ['720p15', [1280, 720, 15]],
     ['360p15', [640, 360, 15]],
     ['1080p30', [1920, 1080, 30]],
-  ] as const)('advertises %s geometry with controller-compatible frame rates and fallback', (profile, selected) => {
+  ] as const)('advertises %s geometry with controller-compatible frame rates', (profile, selected) => {
     const options = createCameraControllerOptions(hap, delegate, { video: { outputQuality: profile } });
-    const expected = profile === '1080p30' ? [selected, [320, 240, 15]]
-      : [selected, [selected[0], selected[1], 30], [320, 240, 15], [320, 240, 30]];
+    const expected = profile === '1080p30' ? [selected]
+      : [selected, [selected[0], selected[1], 30], [320, 240, 30]];
     expect(options.streamingOptions.video.resolutions).toEqual(expected);
     const controller = new realHap.CameraController(options);
     controller.constructServices();
@@ -50,7 +61,7 @@ describe('System-wide output quality profiles', () => {
       return [fields[1].readUInt16LE(), fields[2].readUInt16LE(), fields[3].readUInt8()];
     })).toEqual(expected);
     expect(isSupportedOutputVideo(profile, { width: selected[0], height: selected[1], fps: selected[2], level: 2 })).toBe(true);
-    expect(isSupportedOutputVideo(profile, { width: 320, height: 240, fps: 15, level: 2 })).toBe(true);
+    expect(isSupportedOutputVideo(profile, { width: 320, height: 240, fps: 15, level: 2 })).toBe(false);
     expect(isSupportedOutputVideo(profile, { width: selected[0], height: selected[1], fps: 60 })).toBe(false);
   });
 
