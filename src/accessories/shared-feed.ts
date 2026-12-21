@@ -11,7 +11,7 @@ export interface FeedHandle {
   stop(): Promise<void>;
 }
 export type FeedSubscription = FeedHandle;
-export type StartFeed = (sink: FeedSink, signal: globalThis.AbortSignal) => Promise<FeedHandle>;
+export type StartFeed = (sink: FeedSink, signal: globalThis.AbortSignal, firstMediaDeadline?: number) => Promise<FeedHandle>;
 export const SHARED_FEED_LIMITS = Object.freeze({ frameBytes: 1024 * 1024, consumers: 5, stallMs: 2000 });
 
 interface Consumer {
@@ -39,7 +39,7 @@ export class SharedCameraFeed {
 
   constructor(private readonly startFeed: StartFeed) {}
 
-  async subscribe(sink: FeedSink, signal: globalThis.AbortSignal): Promise<FeedSubscription> {
+  async subscribe(sink: FeedSink, signal: globalThis.AbortSignal, firstMediaDeadline?: number): Promise<FeedSubscription> {
     signal.throwIfAborted();
     if (this.disposed) throw new Error('Camera feed unavailable');
     const budget = { signal, deadline: Date.now() + 5000 };
@@ -66,7 +66,7 @@ export class SharedCameraFeed {
     current.consumers.add(consumer);
     signal.addEventListener('abort', consumer.abort, { once: true });
     if (current.consumers.size === 1 && !current.handle) {
-      current.starting = this.start(current);
+      current.starting = this.start(current, firstMediaDeadline);
       current.starting.catch(() => undefined);
     }
     try {
@@ -82,7 +82,7 @@ export class SharedCameraFeed {
     }
   }
 
-  private async start(generation: Generation): Promise<void> {
+  private async start(generation: Generation, firstMediaDeadline?: number): Promise<void> {
     const sink: FeedSink = {
       write: bytes => this.dispatch(generation, bytes),
       end: async () => {
@@ -94,7 +94,7 @@ export class SharedCameraFeed {
       fail: () => this.fail(generation),
     };
     try {
-      const handle = await this.startFeed(sink, generation.abort.signal);
+      const handle = await this.startFeed(sink, generation.abort.signal, firstMediaDeadline);
       generation.handle = handle;
       if (generation.abort.signal.aborted) { return; }
       void handle.whenClosed.then(() => { if (!generation.abort.signal.aborted) this.fail(generation); });

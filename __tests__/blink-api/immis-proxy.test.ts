@@ -93,6 +93,100 @@ describe('ImmisProxyServer private consumer', () => {
   });
   afterEach(() => { proxy.stop(); jest.useRealTimers(); });
 
+  it('reports authenticated silence once without closing the socket before cooperative retirement', async () => {
+    const error = jest.fn(), silence = jest.fn();
+    proxy.on('error', error);
+    proxy.on('firstMediaSilence', silence);
+    await proxy.start();
+    proxy.attachConsumer(consumer(), Date.now() + 22_000);
+    await flushResolution();
+    const socket = latestSocket();
+    const auth = packet(Buffer.alloc(0)); auth[0] = 0x06;
+    socket.emit('data', auth);
+    await jest.advanceTimersByTimeAsync(7000);
+    expect(silence).toHaveBeenCalledTimes(1);
+    expect(socket.destroy).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(14_999);
+    expect(error).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(error).toHaveBeenCalledWith(expect.any(Error), 'first-media-timeout');
+    expect(socket.destroy).not.toHaveBeenCalled();
+    const terminated = packet(Buffer.alloc(0)); terminated[0] = 0x08;
+    socket.emit('data', terminated);
+    expect(proxy.retirementResponseReceived).toBe(true);
+    expect(socket.destroy).toHaveBeenCalledTimes(1);
+    expect(tls.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['media', 'cancel'] as const)('clears startup timers upon %s', async outcome => {
+    const error = jest.fn();
+    proxy.on('error', error);
+    await proxy.start();
+    proxy.attachConsumer(consumer(), Date.now() + 22_000);
+    await flushResolution();
+    const socket = latestSocket();
+    const auth = packet(Buffer.alloc(0)); auth[0] = 0x06;
+    socket.emit('data', auth);
+    if (outcome === 'media') socket.emit('data', packet(Buffer.from([0x47])));
+    else proxy.stop();
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(error).not.toHaveBeenCalled();
+    expect(tls.connect).toHaveBeenCalledTimes(1);
+    expect(socket.destroy).toHaveBeenCalledTimes(outcome === 'media' ? 0 : 1);
+  });
+
+  it('cancels an armed silence signal on retirement', async () => {
+    const silence = jest.fn(), error = jest.fn();
+    proxy.on('error', error);
+    proxy.on('firstMediaSilence', silence);
+    await proxy.start();
+    proxy.attachConsumer(consumer(), Date.now() + 22_000);
+    await flushResolution();
+    const socket = latestSocket();
+    const auth = packet(Buffer.alloc(0)); auth[0] = 0x06;
+    socket.emit('data', auth);
+    proxy.retire();
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(tls.connect).toHaveBeenCalledTimes(1);
+    expect(silence).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('accepts the first payload on the recovered connection without retiring', async () => {
+    const error = jest.fn(), payload = jest.fn();
+    proxy.on('error', error);
+    proxy.on('data', payload);
+    await proxy.start();
+    proxy.attachConsumer(consumer(), Date.now() + 22_000);
+    const onClosed = jest.fn();
+    const closure = proxy.whenClosed.then(onClosed);
+    await flushResolution();
+    const first = latestSocket();
+    const auth = packet(Buffer.alloc(0)); auth[0] = 0x06;
+    first.emit('data', auth);
+    await jest.advanceTimersByTimeAsync(7000);
+    first.emit('close');
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(onClosed).not.toHaveBeenCalled();
+    expect(tls.connect).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    const recovered = latestSocket();
+    recovered.emit('data', auth);
+    recovered.emit('data', packet(Buffer.from([0x47])));
+    await jest.advanceTimersByTimeAsync(22_000);
+    expect(payload).toHaveBeenCalledWith(Buffer.from([0x47]));
+    expect(error).not.toHaveBeenCalled();
+    expect(recovered.destroy).not.toHaveBeenCalled();
+    expect(tls.connect).toHaveBeenCalledTimes(2);
+    expect(onClosed).not.toHaveBeenCalled();
+    proxy.stop();
+    await flushResolution();
+    expect(onClosed).not.toHaveBeenCalled();
+    recovered.emit('close');
+    await closure;
+    expect(onClosed).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['response', 'timeout', 'closed'] as const)('bounds cooperative retirement until %s and actual transport close', async outcome => {
     const log = jest.fn();
     proxy = new ImmisProxyServer({ immisUrl: 'immis://media.immedia-semi.com/session?client_id=1', serial: 'TEST', log });

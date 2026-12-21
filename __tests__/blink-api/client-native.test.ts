@@ -1550,6 +1550,91 @@ describe('owned native storage SDK', () => {
     expect(work).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['during preparation', 'success'],
+    ['during media GET', 'success'],
+    ['during preparation', 'transient'],
+    ['during preparation', 'repeated-transient'],
+    ['during preparation', 'timeout'],
+    ['during preparation', 'rejected'],
+  ] as const)('yields a prepared clip to Live View %s and handles a %s resume without reposting', async (phase, outcome) => {
+    const f = fixture(), context = { ...scope, operationId: 'clip-priority' };
+    const owner = new NativeStorageOwner({ transport: f.api.createNativeStorageTransport({ scope, directory }),
+      admit: (work, options, id, binding) => f.api.withNativeStorageAdmission(id, work, options, binding),
+      saveState: async state => { f.api.setNativeStorageOwner(scope, state); } });
+    let started!: () => void, finishPreparation!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    const prepared = new Promise<void>(resolve => { finishPreparation = resolve; });
+    const clipRequest = { manifestId: 303, clip };
+    let mediaGets = 0;
+    const bodyCancelled = jest.fn();
+    const calls = jest.mocked(fetch);
+    calls.mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/manifest/303/clip/request/404')) return json({ id: 505 });
+      if (url.endsWith('/commands/505')) {
+        if (phase === 'during preparation') { started(); await prepared; }
+        return json({ complete: true, status: 0 });
+      }
+      if (url === mediaUrl) {
+        mediaGets++;
+        if (phase === 'during media GET' && mediaGets === 1) {
+          let first = true;
+          return new Response(new globalThis.ReadableStream({
+            pull(controller) {
+              if (first) { first = false; controller.enqueue(Buffer.from('partial media')); }
+              else started();
+            },
+            cancel: bodyCancelled,
+          }));
+        }
+        if ((mediaGets === 1 && outcome === 'transient') || outcome === 'repeated-transient') return json({}, 503);
+        if (mediaGets === 1 && outcome === 'timeout') throw new globalThis.DOMException('fixture timed out', 'TimeoutError');
+        if (outcome === 'rejected') return json({}, 404);
+        return new Response(Buffer.from('resumed media'));
+      }
+      if (url.endsWith('/liveview')) return json({ command_id: 707 });
+      if (url.endsWith('/commands/707/done')) return json({}, 404);
+      throw new Error('Unexpected fixture route');
+    });
+    const result = owner.downloadClip(context, clipRequest);
+    await ready;
+    if (phase === 'during media GET') {
+      const viewer = new globalThis.AbortController();
+      const cancelled = f.api.startCameraLiveview(20, 40, undefined, undefined, { viewerSignal: viewer.signal });
+      viewer.abort();
+      await expect(cancelled).rejects.toThrow();
+      expect(bodyCancelled).not.toHaveBeenCalled();
+      expect(calls.mock.calls.filter(([url]) => String(url).endsWith('/liveview'))).toHaveLength(0);
+
+      const otherModule = { ...scope, syncModuleId: 31 };
+      f.api.setNativeStorageOwner(otherModule, pending({ ...otherModule }));
+      const blockedViewer = new globalThis.AbortController();
+      const blocked = f.api.startCameraLiveview(20, 40, undefined, undefined, { viewerSignal: blockedViewer.signal });
+      await Promise.resolve(); // Let the queue test admission while the other module owns an accepted command.
+      expect(bodyCancelled).not.toHaveBeenCalled();
+      blockedViewer.abort();
+      await expect(blocked).rejects.toThrow();
+      f.api.setNativeStorageOwner(otherModule, { version: 1 });
+    }
+    const view = f.api.startCameraLiveview(20, 40);
+    finishPreparation();
+    await expect(result).resolves.toMatchObject({ status: 'media-deferred', interrupted: phase === 'during media GET' });
+    await expect(view).resolves.toMatchObject({ command_id: 707 });
+    expect(owner.snapshot().operation).toMatchObject({ phase: 'prepared', commandId: 505 });
+    expect(await fs.readdir(directory)).toEqual([]);
+    await expect(owner.downloadClip(context, clipRequest)).resolves.toMatchObject({ status: 'media-deferred' });
+    await expect(f.api.completeCommand(20, 707, { immisTerminationResponse: true })).resolves.toBe('already-retired');
+    const failed = outcome === 'rejected' || outcome === 'repeated-transient';
+    await expect(owner.downloadClip(context, clipRequest)).resolves.toMatchObject(failed
+      ? { status: 'failed', reason: 'invalid-media' } : { status: 'ready' });
+    expect(calls.mock.calls.filter(([url]) => String(url).endsWith('/manifest/303/clip/request/404'))).toHaveLength(1);
+    expect(calls.mock.calls.filter(([url]) => String(url).endsWith('/commands/505'))).toHaveLength(1);
+    expect(mediaGets).toBe(phase === 'during media GET' || ['transient', 'timeout', 'repeated-transient'].includes(outcome) ? 2 : 1);
+    expect(bodyCancelled).toHaveBeenCalledTimes(phase === 'during media GET' ? 1 : 0);
+    expect(await fs.readdir(directory)).toHaveLength(failed ? 0 : 1);
+  });
+
   it('keeps storage excluded through the live viewer lifetime without new Blink requests', async () => {
     jest.useFakeTimers();
     const f = fixture(), viewer = new globalThis.AbortController();
@@ -1860,6 +1945,58 @@ describe('owned native storage SDK', () => {
       ['POST', `${sharedRoot}accounts/10/networks/20/commands/707/done`],
     ]);
     expect(f.savedLive).toEqual([expect.objectContaining({ phase: 'retiring', retirementAcknowledged: false }), undefined]);
+  });
+
+  it.each([404, 200, 503])('requires exact missing status after a locally closed view returns /done 404 (GET %s)', async status => {
+    const f = fixture(live());
+    (fetch as jest.Mock).mockResolvedValueOnce(json({}, 404))
+      .mockResolvedValueOnce(json({ complete: true, status: 0 }, status));
+    const onRetired = jest.fn();
+    await expect(f.api.completeCommand(20, 707, { transportClosed: true, onRetired }))
+      .resolves.toBe(status === 404 ? 'already-retired' : null);
+    expect((fetch as jest.Mock).mock.calls.map(([url, options]) => [options.method, url])).toEqual([
+      ['POST', `${sharedRoot}accounts/10/networks/20/commands/707/done`],
+      ['GET', `${sharedRoot}accounts/10/networks/20/commands/707`],
+    ]);
+    expect(onRetired).toHaveBeenCalledTimes(status === 404 ? 1 : 0);
+    if (status === 404) expect(f.api.getRemoteOperationState().liveView).toBeUndefined();
+    else expect(f.api.getRemoteOperationState().liveView).toMatchObject({ phase: 'unresolved', commandId: 707 });
+  });
+
+  it('queues a proven recovery allocation ahead of waiting storage without an unowned gap', async () => {
+    const f = fixture(live());
+    let release!: (response: Response) => void;
+    let sent!: () => void;
+    const seen = new Promise<void>(resolve => { sent = resolve; });
+    (fetch as jest.Mock)
+      .mockImplementationOnce(() => { sent(); return new Promise<Response>(resolve => { release = resolve; }); })
+      .mockResolvedValueOnce(json({}, 404)).mockResolvedValueOnce(json({ command_id: 708 }));
+    let recovery: ReturnType<typeof f.api.startCameraLiveview> | undefined;
+    const retiring = f.api.completeCommand(20, 707, { transportClosed: true,
+      onRetired: () => { recovery = f.api.startCameraLiveview(20, 40, undefined, undefined, { retryConflicts: false }); } });
+    await seen;
+    const work = jest.fn(async () => undefined);
+    const waiting = expect(f.api.withNativeStorageAdmission('waiting', work, {}, scope))
+      .rejects.toMatchObject({ reason: 'liveview-pending', dispatched: false });
+    release(json({}, 404));
+    await expect(retiring).resolves.toBe('already-retired');
+    await expect(recovery).resolves.toMatchObject({ command_id: 708 });
+    await waiting;
+    expect(work).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['acknowledged', 'missing'] as const)('does not reopen %s retirement when the handoff throws', async proof => {
+    const f = fixture(live());
+    const missing = proof === 'missing';
+    (fetch as jest.Mock).mockResolvedValueOnce(missing ? json({}, 404) : new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(missing ? json({}, 404) : json({ complete: true, status: 0 }));
+    const onRetired = jest.fn(() => { throw new Error('handoff failed'); });
+    await expect(f.api.completeCommand(20, 707, { transportClosed: true, onRetired })).rejects.toThrow('handoff failed');
+    expect(onRetired).toHaveBeenCalledTimes(1);
+    expect(f.api.getRemoteOperationState().liveView).toBeUndefined();
+    expect(f.savedRemote.at(-1)).toEqual({});
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('keeps an active view fenced after an ambiguous HTTP failure despite the IMMIS response', async () => {

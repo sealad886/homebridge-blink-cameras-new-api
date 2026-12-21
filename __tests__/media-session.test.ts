@@ -81,14 +81,18 @@ test('existing 8 Mbps video setting is admitted and values above it start no cap
 test('startup interleaves shared negative audio PTS and video, then protects RTP and matching RTCP before closure', async () => {
   jest.useFakeTimers(); jest.setSystemTime(new Date('2026-10-25T12:00:00Z'));
   const f = fixture(); const owner = new globalThis.AbortController();
-  const negotiation = { ...options(), audio: { output: output(8), localPort: 6001, codec: 'opus' as const,
+  const onFirstEncodedVideo = jest.fn(), onFirstVideoRtpSent = jest.fn();
+  const negotiation = { ...options(), onFirstEncodedVideo, onFirstVideoRtpSent, audio: { output: output(8), localPort: 6001, codec: 'opus' as const,
     rate: 16000 as const, bitrate: 24000, packetTime: 20 as const } };
   const session = await createOwnedMediaSession(negotiation, owner.signal, f.dependencies);
   try {
     await f.callbacks().packet!(packet(1, 64000n, Buffer.from([0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x65, 2])), owner.signal);
     await f.callbacks().packet!(packet(2, -6500n, Buffer.from([0x78, 1])), owner.signal);
+    expect(onFirstEncodedVideo).toHaveBeenCalledTimes(1);
     const ended = session.end(); await jest.advanceTimersByTimeAsync(99); expect(f.plain).toHaveLength(0);
+    expect(onFirstVideoRtpSent).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(100); await ended;
+    expect(onFirstVideoRtpSent).toHaveBeenCalledTimes(1);
     const rtp = f.plain.filter(p => p.type === 'rtp'); expect(rtp.map(p => p.stream)).toEqual([2, 1, 1]);
     expect(rtp[1].bytes.subarray(12)).toEqual(Buffer.from([0x67, 1])); expect(rtp[2].bytes.subarray(12)).toEqual(Buffer.from([0x65, 2]));
     expect(rtp[1].bytes[1] & 128).toBe(0); expect(rtp[2].bytes[1] & 128).toBe(128);
@@ -106,7 +110,8 @@ test('startup interleaves shared negative audio PTS and video, then protects RTP
 });
 test('generation abort cancels in-flight output and confirms actual socket and worker closure', async () => {
   jest.useFakeTimers(); const f = fixture(); const owner = new globalThis.AbortController();
-  const session = await createOwnedMediaSession(options(), owner.signal, f.dependencies); let release!: () => void;
+  const onFirstVideoRtpSent = jest.fn();
+  const session = await createOwnedMediaSession({ ...options(), onFirstVideoRtpSent }, owner.signal, f.dependencies); let release!: () => void;
   f.sockets[0].send.mockImplementation(() => new Promise<void>(resolve => { release = resolve; })); f.sockets[0].close.mockImplementation(() => {});
   try {
     await f.callbacks().packet!(packet(1, 0n, Buffer.from([0, 0, 1, 0x65, 1])), owner.signal);
@@ -115,6 +120,7 @@ test('generation abort cancels in-flight output and confirms actual socket and w
     expect(closed).toBe(false); expect(f.worker.stop).toHaveBeenCalled(); expect(f.sockets[0].close).toHaveBeenCalled();
     release(); f.socketClosures[0].resolve(); await session.whenClosed; expect(f.sockets[0].send).toHaveBeenCalledTimes(1);
     await expect(session.write(Buffer.from([1]))).rejects.toThrow(); expect(session.failed).toBe(false);
+    expect(onFirstVideoRtpSent).not.toHaveBeenCalled();
   } finally { f.socketClosures[0].resolve(); await session.stop(); jest.useRealTimers(); }
 });
 test('one bounded codec admission waits for queue space before copying more packets', async () => {

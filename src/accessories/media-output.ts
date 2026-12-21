@@ -171,7 +171,7 @@ export class ProtectedRtpStream {
   #closed = false; #busy = false; #packets = 0; #octets = 0; #ssrc: number;
   constructor(options: MediaOutputOptions, private readonly codec: 'h264' | 'opus' | 'pcma' | 'pcmu',
     origin: bigint, offset: number, sequence: number, private readonly cname: string,
-    private readonly protector: MediaPacketProtector, sink: MediaDatagramSink) {
+    private readonly protector: MediaPacketProtector, sink: MediaDatagramSink, private onFirstRtpSent?: () => void) {
     validateMediaOutput(options);
     if (!['h264', 'opus', 'pcma', 'pcmu'].includes(codec)
         || senderReport(options.ssrc, 0, 0, 0, 0, cname).length + 14 > options.mtu) { throw new Error('Invalid RTP stream'); }
@@ -190,6 +190,11 @@ export class ProtectedRtpStream {
   }
   async #send(packet: Buffer): Promise<void> {
     await this.#sender.send(await this.protector.protectRtp(packet));
+    if (this.onFirstRtpSent) {
+      const mark = this.onFirstRtpSent;
+      this.onFirstRtpSent = undefined;
+      try { mark(); } catch { /* Diagnostics must not interrupt media. */ }
+    }
     this.#packets = (this.#packets + 1) >>> 0; this.#octets = (this.#octets + packet.length - 12) >>> 0;
   }
   sendAudio(payload: Buffer, pts: bigint, marker = false): Promise<void> {

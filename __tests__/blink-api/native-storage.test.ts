@@ -1,4 +1,4 @@
-import { NativeStorageOwner, type NativeStorageCatalog, type NativeStorageClipRequest,
+import { NativeStorageMediaDeferred, NativeStorageOwner, type NativeStorageCatalog, type NativeStorageClipRequest,
   type NativeStorageContext, type NativeStorageOwnerOptions, type NativeStorageState,
   type NativeStorageTransport, type NativeStorageRoute, type NativeStorageRequestOptions } from '../../src/blink-api/native-storage';
 import { OperationTimeoutError, type RequestOptions } from '../../src/operation-budget';
@@ -394,6 +394,20 @@ it.each([
   expect(await (kind === 'catalog' ? restarted.readCatalog(context) : restarted.downloadClip(context, clipRequest()))).toEqual(result);
   expect(f.transport.postEmpty).toHaveBeenCalledTimes(1);
   expect(f.transport.getJson).not.toHaveBeenCalled();
+});
+
+it('never reposts a paused clip after its original lease expires', async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(10_000);
+  const f = fixture({ responseBudgetMs: 1000 });
+  f.transport.downloadMedia.mockRejectedValueOnce(new NativeStorageMediaDeferred());
+  expect(await f.owner.downloadClip(context, clipRequest())).toMatchObject({ status: 'media-deferred' });
+  expect(f.owner.snapshot().operation).toMatchObject({ phase: 'prepared', expiresAt: 11_000 });
+  jest.setSystemTime(11_000);
+  expect(await f.owner.downloadClip(context, clipRequest())).toEqual({ status: 'abandoned' });
+  expect(await f.restart().downloadClip(context, clipRequest())).toEqual({ status: 'abandoned' });
+  expect(f.transport.postEmpty).toHaveBeenCalledTimes(1);
+  expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
 });
 
 it.each(['catalog', 'clip'] as const)('settles prepared %s retrieval failure at the deadline without abandonment', async kind => {

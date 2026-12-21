@@ -19,7 +19,7 @@ import type { NativeRecordingConfig, NativeRecordingDevicePolicy } from './nativ
 import type { NativeRecordingDelegate, NativeRecordingPolicy, NativeRecordingDeliveryEvent, NativeRecordingDeliveryReason } from './accessories/native-recording-delegate';
 import { NATIVE_RECORDING_MEDIA_LIMITS, type NativeRecordingPreparationDiagnostic,
   type NativeRecordingRecovery } from './accessories/native-recording-preparation';
-import { isRemoteOperationLeaseActive, REMOTE_OPERATION_LEASE_MS, withinRequestBudget, type RequestOptions } from './operation-budget';
+import { budgetedDelay, isRemoteOperationLeaseActive, REMOTE_OPERATION_LEASE_MS, withinRequestBudget, type RequestOptions } from './operation-budget';
 
 export interface NativeRuntimeDevice {
   binding: BlinkMotionDevice & { mediaDeviceType?: string };
@@ -768,10 +768,11 @@ export class NativeRecordingRuntime {
       }
     } else {
       if (!owner || !context) return { status: 'skipped' };
+      const clipContext = { ...context, operationId: `${request.operationId}:clip` };
+      const clipRequest = { manifestId: match.manifestId, clip: match.clip };
       let download: ReturnType<NativeStorageOwner['downloadClip']>;
       try {
-        download = owner.downloadClip({ ...context, operationId: `${request.operationId}:clip` },
-          { manifestId: match.manifestId, clip: match.clip }, options);
+        download = owner.downloadClip(clipContext, clipRequest, options);
       } catch (error) {
         // URL validation precedes admission. Only this known pre-dispatch refusal
         // can finish the local job without a new module operation or receipt.
@@ -780,7 +781,24 @@ export class NativeRecordingRuntime {
         return advance(true);
       }
       this.report('download-started', logContext);
-      const result = await download;
+      let result = await download;
+      if (result.status === 'media-deferred') {
+        this.report('download-paused-for-live-view', logContext);
+      }
+      // Keep the same prepared vendor operation and retry only its media GET.
+      let interruptions = 0;
+      while (result.status === 'media-deferred' && allowed()) {
+        if (result.interrupted) interruptions++;
+        const retryInterval = this.options.config.retryIntervalMs;
+        // Repeated restarts discard bytes. Back off while retaining the original receipt and lease.
+        const backoff = result.interrupted ? retryInterval * 2 ** Math.min(interruptions - 1, 2) : retryInterval;
+        const delay = Date.now() + backoff < request.expiresAt ? backoff : retryInterval;
+        try { await budgetedDelay(delay, options); }
+        catch { break; }
+        if (!allowed()) break;
+        result = await owner.downloadClip(clipContext, clipRequest, options);
+      }
+      if (result.status === 'media-deferred') return unresolved();
       if (result.status === 'abandoned') return { status: 'abandoned' };
       if (result.status === 'unresolved') return unresolved(result.notDispatched);
       if (result.status !== 'ready') {
