@@ -10,6 +10,27 @@ Start with the checks below. For safe collection/redaction use the
 [trusted evidence reporter](../scripts/pi-evidence/README.md). Never attach token
 files, raw provider bodies, callback addresses or media to an issue.
 
+## Apple Home cannot find the Blink bridge
+
+1. Check the configured **mDNS Advertiser** in Homebridge Settings. Restart
+   Homebridge and read the startup logs for the bridge hosting Blink. An
+   unavailable Avahi or systemd-resolved backend can trigger a fallback to Ciao,
+   even while Settings still shows the selected backend. With HAP-NodeJS 2.4.0,
+   `HAP-NodeJS:Advertiser` debug output identifies the attempted backend. Check
+   for startup errors and verify discovery in step 3.
+   [HAP-NodeJS 2.4.0 advertiser source](https://github.com/homebridge/HAP-NodeJS/blob/v2.4.0/src/lib/Advertiser.ts).
+2. On Linux, check the selected daemon and D-Bus, then check the daemon's
+   registration logs for the current bridge instance. For `resolved`, run
+   `resolvectl mdns` to check multicast DNS and check the Homebridge service
+   user's registration permissions. See
+   [Homebridge’s mDNS Options guide](https://github.com/homebridge/homebridge/wiki/mDNS-Options).
+3. Browse for the correct bridge's `_hap._tcp` service from a device on the Apple
+   Home network, for example with `dns-sd -B _hap._tcp local.` on macOS. If the
+   instance is absent, check interface selection and whether the network passes
+   multicast DNS between the device and Homebridge. A browse result confirms
+   discovery. Confirm the backend through logs or daemon registration, and check
+   live view and recording playback separately in Apple Home.
+
 ## Blink connection failure in HomeKit
 
 If startup authentication or device discovery fails, cached Blink accessories
@@ -172,6 +193,20 @@ confirmation by playing the saved clip in Home. Apple's hub decides whether to
 retain it under your recording policy. See [Apple's recording controls](https://support.apple.com/guide/home/hmeb54708fc8/mac).
 
 ## Live video fails, stutters or stops
+
+Starting with `2.1.1-alpha.1`, `Stream preparation rejected` identifies the first
+blocking check. After a stream starts, `Private media transport failed` includes
+a reason that helps distinguish a Blink command rejection, a TLS candidate
+failure, a remote close, and a local media interruption. Compare its timestamp
+with the authentication, first-media, and retirement events in the same stream.
+
+- If Apple Home marks the camera inactive, check its settings for the current
+  Home or Away mode.
+- If Blink reports the camera offline, check its power and connectivity in the
+  Blink app. The log uses Blink's last reported status.
+- If the camera or media is unavailable, check Blink connectivity, camera
+  status, and the media startup warnings below.
+- If live viewing is disabled in the plugin, check **Allow live viewing in Home**.
 
 First distinguish a current camera problem from a HomeKit conversion problem.
 Check battery/power status, camera connectivity and live view in the official
