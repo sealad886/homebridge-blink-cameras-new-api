@@ -23,6 +23,7 @@ export class RtspInterleavedParser {
   #request?: RtspRequest;
   #playing = false;
   #closed = false;
+  #authenticationRejected = false;
   #session?: string;
   #bytes = 0;
   #ssrc?: number;
@@ -35,6 +36,7 @@ export class RtspInterleavedParser {
     else signal?.addEventListener('abort', this.#abort, { once: true });
   }
   get closed(): boolean { return this.#closed; }
+  get authenticationRejected(): boolean { return this.#authenticationRejected; }
   #fail(): never { this.close(); throw new Error('RTSP transport refused'); }
   #uri(value: string, base?: URL): URL {
     try {
@@ -77,7 +79,11 @@ export class RtspInterleavedParser {
           if (end + 4 > RTSP_PARSER_LIMITS.headerBytes || !this.#request) this.#fail();
           if (this.#buffer.subarray(0, end).some(byte => byte !== 9 && byte !== 13 && byte !== 10 && (byte < 32 || byte > 126))) this.#fail();
           const lines = this.#buffer.subarray(0, end).toString('ascii').split('\r\n');
-          if (!/^RTSP\/1\.0 200(?: |$)/.test(lines.shift()!)) this.#fail();
+          const status = lines.shift()!;
+          if (!/^RTSP\/1\.0 200(?: |$)/.test(status)) {
+            this.#authenticationRejected = /^RTSP\/1\.0 (?:401|403)(?: |$)/.test(status);
+            this.#fail();
+          }
           const headers = new Map<string, string>();
           for (const line of lines) {
             const match = /^([A-Za-z-]+):[ \t]*([^\r\n]*)$/.exec(line);

@@ -104,6 +104,8 @@ Note: Blink only has armed/disarmed states, so all "armed" modes map to Blink's 
 - Node.js 20.3 or later within 20.x, or Node.js 22, 24, or 26 (see [package engines](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/package.json))
 - A Blink account
 - For live streaming and HomeKit recording, a separately installed **FFmpeg 6.1 or later** with H.264, Opus and AAC support. The plugin does not bundle FFmpeg. See [media requirements](https://sealad886.github.io/homebridge-blink-cameras-new-api/streaming/#packaged-codec-requirements).
+- For [HomeKit Secure Video](https://support.apple.com/en-ie/guide/icloud/mme054c72692/icloud) (saving clips to HomeKit), an active iCloud+ plan is also required (sold by Apple)
+- See also: [Setup HomeKit Secure Video on all your devices](https://support.apple.com/en-ie/guide/icloud/mm7c90d21583/icloud) (Apple Support article)
 
 Install FFmpeg on the Homebridge host using your platform's package manager or a
 build linked from [FFmpeg's download page](https://ffmpeg.org/download.html).
@@ -119,6 +121,22 @@ update the service PATH or `ffmpegPath`, then restart the Blink child bridge to
 restore media. Authentication and pairing do not need to be removed.
 
 ## Installation
+
+Homebridge advertises the Blink bridge to Apple Home using mDNS. In Homebridge
+Settings, keep the working **mDNS Advertiser** or choose one supported by your
+host. The setting belongs to Homebridge (`bridge.advertiser` in `config.json`).
+
+| Setting | Host requirements |
+| --- | --- |
+| `ciao` | Homebridge's built-in mDNS option. On hosts with multiple interfaces, check that it advertises on the interface Apple Home can reach. |
+| `bonjour-hap` | Homebridge's legacy mDNS option. Check that the host's primary interface reaches the Apple Home network. |
+| `avahi` | Linux with `avahi-daemon` and D-Bus running and reachable by the Homebridge service. |
+| `resolved` | Linux with `systemd-resolved` and D-Bus running, multicast DNS enabled, and DNS-SD registration permissions for the Homebridge service user. Homebridge marks this option experimental. |
+
+Container setup and permission instructions are in
+[Homebridge’s mDNS Options guide](https://github.com/homebridge/homebridge/wiki/mDNS-Options).
+After changing the setting, restart Homebridge and
+[verify the active advertiser](https://sealad886.github.io/homebridge-blink-cameras-new-api/troubleshooting/#apple-home-cannot-find-the-blink-bridge).
 
 ### Via Homebridge UI (Recommended)
 

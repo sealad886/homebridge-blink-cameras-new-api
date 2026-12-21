@@ -267,6 +267,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     private readonly beforeLiveview?: (options: RequestOptions) => Promise<void>,
     private readonly onInputObservation?: (observation: InputVideoObservation) => void,
     private readonly acquireFeed?: () => FeedLease,
+    private readonly isCameraOffline?: () => boolean,
   ) {
     // Diagnostics must not interrupt HomeKit callbacks or media cleanup.
     this.log = message => { try { log(message); } catch { /* Ignore logger failure. */ } };
@@ -501,9 +502,19 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
    * Prepare stream - allocate ports and SRTP parameters for HomeKit.
    */
   prepareStream(request: PrepareStreamRequest, callback: PrepareStreamCallback): void {
-    if (!this.cameraActive || !this.isDeviceAvailable() || !this.streamingConfig.enabled) {
-      this.log('Stream preparation requested but streaming is disabled');
-      callback(new Error('Live streaming disabled'));
+    let reason: string | undefined;
+    if (!this.cameraActive) {
+      reason = 'Camera is inactive in Apple Home. Check its settings for the current Home or Away mode.';
+    } else if (!this.isDeviceAvailable()) {
+      reason = this.isCameraOffline?.()
+        ? 'Blink reports the camera offline. Check its power and connectivity in the Blink app.'
+        : 'Camera or media is unavailable. Check Blink connectivity, camera status, and media startup warnings.';
+    } else if (!this.streamingConfig.enabled) {
+      reason = 'Live viewing is disabled in the plugin. Check Allow live viewing in Home.';
+    }
+    if (reason) {
+      this.log(`Stream preparation rejected. ${reason}`);
+      callback(new Error(reason));
       return;
     }
 
@@ -727,7 +738,9 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       // Home may immediately resubmit START after a refusal. Keep remote POSTs bounded
       // while the previous vendor command retires; STOP cancellation is not a failure.
       this.markStreamFailure(sessionId, active);
-      this.logError(error instanceof ExternalFfmpegSetupError ? error.message : 'Private streaming startup failed');
+      if (!owner.abort.signal.aborted) {
+        this.logError(error instanceof ExternalFfmpegSetupError ? error.message : 'Private streaming startup failed');
+      }
       await this.stopStream(sessionId, owner);
       callback(new Error('Private streaming startup failed'));
     }
@@ -859,9 +872,9 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       return stopping;
     };
     const cancelled = (): void => { void stop(); };
-    const failed = (): void => {
+    const failed = (reason = 'media-interruption'): void => {
       if (abort.signal.aborted) return;
-      this.logError('Private media transport failed');
+      this.logError(`Private media transport failed (reason=${reason})`);
       try { sink.fail(); } finally { void stop(); }
     };
     signal.addEventListener('abort', cancelled, { once: true });
@@ -893,18 +906,18 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
         proxy = new ImmisProxyServer({ immisUrl: liveview.server, serial: this.serial,
           log: message => this.log(message), errorLog: message => this.logError(message),
           debug: this.streamingConfig.mediaDebug, verifyTls: true });
-        proxy.on('error', failed);
+        proxy.on('error', (_error, reason) => failed(reason));
         consumer = new Writable({ write(bytes: Buffer, _encoding, done) {
           void sink.write(bytes).then(() => done(), () => done(new Error('Private media unavailable')));
         } });
-        consumer.on('error', failed);
+        consumer.on('error', () => failed());
         await proxy.start(); abort.signal.throwIfAborted(); proxy.attachConsumer(consumer);
-        void proxy.whenClosed.then(() => { if (!abort.signal.aborted) failed(); });
+        void proxy.whenClosed.then(() => { if (!abort.signal.aborted) failed('remote-close'); });
       } else {
         broker = new OwnedRtspBroker(liveview.server, { write: bytes => sink.write(bytes), close: () => sink.end() },
-          { error: failed }, abort.signal);
+          { error: (_error, reason) => failed(reason) }, abort.signal);
         await broker.start(); abort.signal.throwIfAborted();
-        void broker.whenClosed.then(() => { if (!abort.signal.aborted) failed(); });
+        void broker.whenClosed.then(() => { if (!abort.signal.aborted) failed('remote-close'); });
       }
       if (commandId) {
         const ownedCommand = commandId;
@@ -917,7 +930,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
             if (status.complete === true && typeof status.status === 'number' && Number.isSafeInteger(status.status)
               && status.status !== 0 && isBlinkCommandBusy(status.status_code)) {
               this.log('Blink reported a busy live-view command.');
-              failed();
+              failed('blink-command-busy');
               return;
             }
             if (status.complete || status.status === 'complete' || status.status === 'failed') return;

@@ -307,14 +307,18 @@ can continue. Home controls retention after the plugin offers a recording.
 
 | `nativeRecording` field | Default | Allowed values / meaning |
 | --- | --- | --- |
-| `initialDelaySeconds` | `60` | Integer 0–3600; Delay from the alert to the first lookup |
-| `retryIntervalSeconds` | `5` | Integer 1–300. Delay before another eligible discovery or local preparation attempt. |
+| `initialDelaySeconds` | `60` | Integer 0–3600. Positive values wait that many seconds after the alert. Existing `0` settings now use an automatic wait of 60 seconds or half the maximum job age, whichever is shorter. Already queued jobs keep their saved eligibility times. |
+| `retryIntervalSeconds` | `5` | Integer 1–300. Base discovery retry delay. Repeated remote misses double the delay up to 16 times the base and at most 300 seconds. Local admission deferrals keep the job and its retry budget. |
 | `maxRetries` | `10` | Integer 0–100. Retry ceiling. Set to zero for one discovery attempt. Late-listing follow-up is capped at one even with a larger budget. |
 | `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | Optional integer 1–86400. How far before each scan's start to include unseen saved clips. |
 | `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and for the account's experimental cloud route. Integer 0–3600 in 2.1.0. Version 2.0.1 requires 60–3600. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Limits discovery work from the alert and queue delay from download admission before delivery. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |
+
+When a second alert for the same camera is nearly ready, the first lookup can
+wait up to three extra seconds so one catalog serves both alerts. Other ready
+cameras can still proceed.
 
 Review lookback before opting in each camera. The plugin ignores the retired
 `matchToleranceSeconds` setting and logs a migration notice. To remove the old

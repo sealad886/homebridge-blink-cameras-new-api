@@ -179,6 +179,7 @@ export abstract class MotionDeviceBase<TDevice extends MotionDevice> {
         }
       },
       () => this.platform.acquireCameraFeed(this.cameraSourceType, this.device.id),
+      () => !this.isDeviceAvailable(),
     );
 
     const controllerOptions = createCameraControllerOptions(this.platform.api.hap, this.cameraSource, this.platform.streamingConfig);

@@ -20,10 +20,12 @@ export interface RtspConsumer {
   write(bytes: Buffer, signal: globalThis.AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
+type RtspFailure = 'destination' | 'tls-negotiation' | 'control-response' | 'authentication' | 'remote-close' | 'media-interruption';
+
 export interface RtspBrokerDependencies {
   lookup?: MediaAddressLookup;
   connect?: (options: tls.ConnectionOptions) => RtspSocket;
-  error?: (error: Error) => void;
+  error?: (error: Error, reason: RtspFailure) => void;
 }
 export const RTSP_BROKER_LIMITS = Object.freeze({ handshakeMs: 5000, closeMs: 2000, controlMs: 5000,
   consumeMs: 2000, idleMs: 15000, lifetimeMs: 300000, queueBytes: 512 * 1024,
@@ -99,12 +101,12 @@ export class OwnedRtspBroker {
     this.#readySettled = true;
     if (error) this.#rejectReady(error); else this.#resolveReady();
   }
-  #fail(): void {
+  #fail(reason: RtspFailure = 'media-interruption'): void {
     if (this.#stopping) return;
     const error = new Error('RTSP transport refused');
     this.#settleReady(error);
     void this.stop();
-    try { this.dependencies.error?.(error); } catch { /* Diagnostics cannot change retirement. */ }
+    try { this.dependencies.error?.(error, reason); } catch { /* Diagnostics cannot change retirement. */ }
   }
   async #chain(): Promise<void> {
     if (this.#stopping) return;
@@ -116,15 +118,18 @@ export class OwnedRtspBroker {
       const other = unique.find(item => item.family !== unique[0].family);
       const candidates = [unique[0], ...(other ? [other] : []), ...unique.filter(item => item !== unique[0] && item !== other)]
         .slice(0, RTSP_BROKER_LIMITS.candidates);
+      let reason: RtspFailure = 'tls-negotiation';
       for (const candidate of candidates) {
         if (this.#stopping) return;
-        if (await this.#attempt(candidate.address, candidate.family)) return;
+        const result = await this.#attempt(candidate.address, candidate.family);
+        if (result === true) return;
+        if (result === 'remote-close') reason = result;
       }
-      if (!this.#stopping) this.#fail();
-    } catch { if (!this.#stopping) this.#fail(); }
+      if (!this.#stopping) this.#fail(reason);
+    } catch { if (!this.#stopping) this.#fail('destination'); }
     finally { this.#chains--; this.#closed(); }
   }
-  #attempt(address: string, family: 4 | 6): Promise<boolean> {
+  #attempt(address: string, family: 4 | 6): Promise<true | 'tls-negotiation' | 'remote-close'> {
     return new Promise(resolve => {
       let socket: RtspSocket;
       try {
@@ -132,7 +137,7 @@ export class OwnedRtspBroker {
           port: this.#destination.port, servername: this.#destination.servername, rejectUnauthorized: true,
           minVersion: 'TLSv1.2', ca: [...tls.rootCertificates, ...IMMIS_VENDOR_CA], autoSelectFamily: false };
         socket = (this.dependencies.connect ?? (value => tls.connect(value)))(options);
-      } catch { resolve(false); return; }
+      } catch { resolve('tls-negotiation'); return; }
       const context: Connection = { socket, verified: false, playing: false, closed: false,
         parser: new RtspInterleavedParser(this.#target, {
           media: bytes => this.#media(context, bytes), rtcp: () => {}, response: () => {
@@ -145,7 +150,7 @@ export class OwnedRtspBroker {
       const rejectCandidate = () => {
         if (!this.#current(context)) return;
         globalThis.clearTimeout(context.timer);
-        if (!context.grace) context.grace = globalThis.setTimeout(() => this.#fail(), RTSP_BROKER_LIMITS.closeMs);
+        if (!context.grace) context.grace = globalThis.setTimeout(() => this.#fail(context.verified ? 'remote-close' : 'tls-negotiation'), RTSP_BROKER_LIMITS.closeMs);
         socket.destroy();
       };
       context.timer = globalThis.setTimeout(rejectCandidate, RTSP_BROKER_LIMITS.handshakeMs);
@@ -154,29 +159,32 @@ export class OwnedRtspBroker {
         if (socket.authorized !== true || (socket.remoteAddress !== address &&
             !(family === 4 && socket.remoteAddress === `::ffff:${address}`))) { rejectCandidate(); return; }
         context.verified = true; globalThis.clearTimeout(context.timer);
-        context.timer = globalThis.setTimeout(() => this.#fail(), RTSP_BROKER_LIMITS.controlMs);
+        context.timer = globalThis.setTimeout(() => this.#fail('control-response'), RTSP_BROKER_LIMITS.controlMs);
         try {
           context.parser.expect({ method: 'PLAY', cseq: 1, target: this.#target });
           const request = Buffer.from(`PLAY ${this.#wireTarget} RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: Immedia WalnutPlayer\r\nSession: invalidSessionID\r\nRange: npt=0.000-\r\n\r\n`);
           this.#writes.add(request);
-          socket.write(request, error => { request.fill(0); this.#writes.delete(request); if (error && this.#current(context)) this.#fail(); });
-        } catch { this.#fail(); }
+          socket.write(request, error => { request.fill(0); this.#writes.delete(request); if (error && this.#current(context)) this.#fail('control-response'); });
+        } catch { this.#fail('control-response'); }
       });
       socket.on('data', (bytes: Buffer) => {
         if (!this.#current(context)) return;
-        if (!context.verified) { this.#fail(); return; }
-        try { context.parser.push(bytes); } catch { this.#fail(); }
+        if (!context.verified) { this.#fail('tls-negotiation'); return; }
+        try { context.parser.push(bytes); } catch {
+          if (context.parser.authenticationRejected) this.#fail('authentication');
+          else this.#fail(context.playing ? 'media-interruption' : 'control-response');
+        }
       });
       socket.on('error', () => { if (this.#current(context)) rejectCandidate(); });
       socket.once('close', () => {
         context.closed = true; globalThis.clearTimeout(context.timer); globalThis.clearTimeout(context.grace);
         if (this.#connection === context) this.#connection = undefined;
-        if (!context.playing) resolve(false);
+        if (!context.playing) resolve(context.verified ? 'remote-close' : 'tls-negotiation');
         else if (!this.#stopping) {
           try { context.parser.finish(); } catch { this.#fail(); }
           globalThis.clearTimeout(this.#idle);
           if (!this.#stopping && this.#reconnects++ < RTSP_BROKER_LIMITS.reconnects) void this.#chain();
-          else if (!this.#stopping) this.#fail();
+          else if (!this.#stopping) this.#fail('remote-close');
         }
         context.parser.close(); this.#closed();
       });

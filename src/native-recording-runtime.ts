@@ -699,13 +699,12 @@ export class NativeRecordingRuntime {
           this.report(`catalog-${result.busy ? 'command-busy' : result.reason}`, this.observationContext(event, request.attempt));
           if (result.reason === 'not-started') {
             // Definite local admission refusal allocated no provider operation.
-            // Requeue within the existing attempt/age bound, without inventing a
-            // remote cooldown for a request that was never dispatched.
+            // Requeue within the age bound without charging a provider attempt.
             await this.commit(next => {
               if (priorCatalogStart === undefined) delete next.catalogStartedAt[event.moduleId];
               else next.catalogStartedAt[event.moduleId] = priorCatalogStart;
             });
-            return { status: 'missing' };
+            return { status: 'deferred' };
           }
           return this.handleAcquisitionFailure(event.moduleId, request.attempt, result);
         }
@@ -865,7 +864,7 @@ export class NativeRecordingRuntime {
 
   private async handleAcquisitionFailure(moduleId: string, attempt: number,
     result: Extract<NativeStorageTerminal<never>, { status: 'failed' }>): Promise<NativeRecordingAcquisitionResult> {
-    if (result.reason === 'not-started') return { status: 'missing' };
+    if (result.reason === 'not-started') return { status: 'deferred' };
     if (result.reason !== 'refused' && !result.busy) return { status: 'skipped' };
     // Only a definite provider conflict grows the cooldown. The scheduler
     // still charges the attempt and ends the job at its original age limit.

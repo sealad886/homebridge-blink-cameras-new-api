@@ -65,9 +65,13 @@ export function resolveNativeRecordingConfig(input: NativeRecordingConfigInput |
     return integer(config[key], rule.default, rule.minimum, rule.maximum, key);
   };
   const maxJobAgeSeconds = number('maxJobAgeSeconds');
+  const initialDelaySeconds = number('initialDelaySeconds');
   const lookback = NATIVE_RECORDING_CONFIG_FIELDS.clipLookbackSeconds;
   const result: NativeRecordingConfig = {
-    initialDelayMs: number('initialDelaySeconds') * 1000, retryIntervalMs: number('retryIntervalSeconds') * 1000,
+    initialDelayMs: initialDelaySeconds === 0
+      ? Math.min(NATIVE_RECORDING_CONFIG_FIELDS.initialDelaySeconds.default * 1000, maxJobAgeSeconds * 500)
+      : initialDelaySeconds * 1000,
+    retryIntervalMs: number('retryIntervalSeconds') * 1000,
     maxRetries: number('maxRetries'),
     clipLookbackMs: integer(config.clipLookbackSeconds, maxJobAgeSeconds, lookback.minimum, lookback.maximum, 'clipLookbackSeconds') * 1000,
     catalogRefreshMs: number('catalogRefreshSeconds') * 1000, maxQueuedJobs: number('maxQueuedJobs'),

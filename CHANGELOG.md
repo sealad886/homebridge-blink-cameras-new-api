@@ -9,6 +9,26 @@ tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
 
+## [2.1.1-alpha.1] - 2026-12-21
+
+### Changed
+
+- Give Live View priority over waiting recording lookups and downloads. Renew
+  the live session reservation while the viewer remains open.
+- Batch nearby alerts for the same camera into one catalog lookup where possible
+  and increase the delay between repeated remote misses within existing limits.
+
+### Fixed
+
+- Identify the first condition blocking stream preparation, including offline
+  cameras, and report a reason when an active media transport fails.
+
+### Upgrade notes
+
+- A saved recording `initialDelaySeconds` of `0` now selects an automatic delay
+  of 60 seconds or half the maximum job age, whichever is shorter. Positive
+  values retain their explicit delay. Already queued jobs keep saved eligibility.
+
 ## [2.1.1-alpha.0] - 2026-12-20
 
 ### Fixed

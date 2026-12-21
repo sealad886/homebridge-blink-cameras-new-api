@@ -58,10 +58,12 @@ export interface ImmisProxyConfig {
   waitForReady?: Promise<void>;
 }
 
+type ImmisFailure = 'destination' | 'tls-negotiation' | 'closed-before-authentication' | 'authentication-interrupted' | 'remote-close' | 'media-interruption';
+
 export interface ImmisProxyEvents {
   ready: [url: string];
   data: [chunk: Buffer];
-  error: [error: Error];
+  error: [error: Error, reason?: ImmisFailure];
   close: [];
   sessionMessage: [payload: Buffer];
 }
@@ -325,9 +327,10 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
     catch { this.logError('IMMIS callback failed.'); }
   }
 
-  private fail(message: string, reason: 'overflow' | 'worker_failure' = 'overflow'): void {
+  private fail(message: string, reason: 'overflow' | 'worker_failure' = 'overflow',
+    category: ImmisFailure = 'media-interruption'): void {
     recordSecurityBoundaryEvent(reason);
-    this.safeEmit('error', new Error(message));
+    this.safeEmit('error', new Error(message), category);
     this.stop();
   }
 
@@ -413,7 +416,7 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
       } catch {
         if (!controller.signal.aborted && this.isRunning) {
           recordSecurityBoundaryEvent('destination_rejection');
-          this.safeEmit('error', new Error('IMMIS destination connection refused'));
+          this.safeEmit('error', new Error('IMMIS destination connection refused'), 'destination');
           this.stop();
         }
       } finally {
@@ -447,7 +450,7 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
       this.cancelHandshake = clearHandshake;
       timer = globalThis.setTimeout(() => {
         if (this.isRunning && this.targetSocket === socket) {
-          this.fail('IMMIS failed handshake did not close', 'worker_failure');
+          this.fail('IMMIS failed handshake did not close', 'worker_failure', 'tls-negotiation');
         }
       }, 2000);
       socket.destroy();
@@ -484,7 +487,7 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
         if (this.isRunning) this.startKeepAlive();
       },
     ); } catch {
-      this.fail('IMMIS TLS connection failed', 'worker_failure');
+      this.fail('IMMIS TLS connection failed', 'worker_failure', 'tls-negotiation');
       return;
     }
     this.cancelHandshake = clearHandshake;
@@ -504,8 +507,8 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
         this.debug('Ignoring SSL close notify error');
         return;
       }
-      this.log('IMMIS TLS connection failed');
-      this.safeEmit('error', new Error('IMMIS TLS connection failed'));
+      const reason = !this.authAccepted && !this.receivedMedia ? 'authentication-interrupted' : 'media-interruption';
+      this.safeEmit('error', new Error('IMMIS TLS connection failed'), reason);
     });
 
     socket.on('close', () => {
@@ -528,16 +531,18 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
         if (this.candidateIndex < this.candidates.length) {
           this.openImmisSocket(this.candidates[this.candidateIndex].address, hostname);
         } else {
-          this.fail('IMMIS TLS candidates exhausted', 'worker_failure');
+          this.fail('IMMIS TLS candidates exhausted', 'worker_failure', 'tls-negotiation');
         }
         return;
       }
       // If clients are still connected, retry connecting after a short delay
       if (this.isRunning && this.consumer !== null) {
+        const reason = !this.authAccepted && !this.receivedMedia ? 'closed-before-authentication' : 'remote-close';
         if (++this.reconnectChains > 3) {
-          this.fail('IMMIS reconnect budget exhausted', 'worker_failure');
+          this.fail('IMMIS reconnect budget exhausted', 'worker_failure', reason);
           return;
         }
+        this.log(`IMMIS connection closed; retrying (reason=${reason})`);
         if (this.reconnectTimeout) {
           globalThis.clearTimeout(this.reconnectTimeout);
         }

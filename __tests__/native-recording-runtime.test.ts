@@ -68,7 +68,7 @@ describe('native recording runtime composition', () => {
     jest.useRealTimers(); await fs.rm(root, { recursive: true, force: true });
   });
 
-  async function setup(overrides: { config?: NativeRecordingConfigInput; exposure?: boolean; hsv?: boolean;
+  async function setup(overrides: { config?: NativeRecordingConfigInput; exposure?: boolean; hsv?: boolean; automaticDelay?: boolean;
     prepare?: typeof prepareNativeRecording; storagePath?: string; nativeStorage?: boolean; secondCamera?: boolean;
     nativeName?: string; cornerNativeName?: string; mediaDeviceType?: string;
     start?: boolean; report?: NativeRecordingRuntimeOptions['report'];
@@ -150,8 +150,11 @@ describe('native recording runtime composition', () => {
         nativeStorage: { moduleId: '20:30', syncModuleId: 30 }, settings: { exposeMotionDetected: true, homeKitSecureVideo: true },
         motion: jest.fn(), recording: () => cornerDelegate,
       }] : [])];
+    const config = resolveNativeRecordingConfig(overrides.config);
+    // Immediate synthetic scenarios exercise the runtime independently of the production delay resolver.
+    if (overrides.config?.initialDelaySeconds === 0 && !overrides.automaticDelay) config.initialDelayMs = 0;
     const options: NativeRecordingRuntimeOptions = { client: client as unknown as BlinkApi, scope, storagePath: overrides.storagePath ?? root,
-      config: resolveNativeRecordingConfig(overrides.config), firebase: BLINK_FIREBASE_CLIENT, appVersion: '61.0', report: (event, context) => { events.push(event); reports.push({ event, context }); overrides.report?.(event, context); },
+      config, firebase: BLINK_FIREBASE_CLIENT, appVersion: '61.0', report: (event, context) => { events.push(event); reports.push({ event, context }); overrides.report?.(event, context); },
       devices, matchingDevices: overrides.matchingDevices ?? devices.flatMap(device => device.nativeStorage ? [{ ...device.binding, ...device.nativeStorage }] : []),
       eventSourceFactory: input => { source = input; return overrides.eventSourceFactory?.(input) ?? { setDemand, reconnect: reconnectSource, stop: stopSource }; },
     };
@@ -317,6 +320,19 @@ describe('native recording runtime composition', () => {
     expect(f.events).toContain('catalog-incomplete');
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(f.reports)).not.toContain('private-cursor');
+  });
+
+  it('lets clips mature with a legacy zero delay and coalesces close alerts into one lookup', async () => {
+    const f = await setup({ automaticDelay: true, config: { initialDelaySeconds: 0, retryIntervalSeconds: 3, maxRetries: 0 } });
+    await f.push(f.notification('first'));
+    await jest.advanceTimersByTimeAsync(1_000);
+    await f.push(f.notification('second'));
+    await jest.advanceTimersByTimeAsync(59_000);
+    expect(f.transport.postEmpty).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1_000);
+    await until(() => f.events.includes('job-coalesced') && f.events.includes('offered'));
+    expect(f.events.filter(event => event === 'catalog-requested')).toHaveLength(1);
+    expect(f.publicMotion).toHaveBeenCalledTimes(2);
   });
 
   it('checks once for a delayed video after the newest coalesced alert without postponing the first scan', async () => {
@@ -1612,14 +1628,17 @@ describe('native recording runtime composition', () => {
     expect(f.client.getRemoteOperationState()).toEqual(remote);
   });
 
-  it('requeues a definite admission race within the bounded retry budget without imposing a catalog cooldown on an unsent request', async () => {
-    const f = await setup();
+  it.each(['catalog', 'download'])('defers an unsent %s without consuming a provider attempt', async stage => {
+    const f = await setup({ config: { maxRetries: 0 } });
+    if (stage === 'download') f.client.withNativeStorageAdmission.mockImplementationOnce(f.client.withNativeStorageAdmission.getMockImplementation()!);
     f.client.withNativeStorageAdmission.mockRejectedValueOnce(Object.assign(new Error('Local owner won admission'), { dispatched: false }));
     await f.push(); await jest.advanceTimersByTimeAsync(60_000);
-    await until(async () => f.events.includes('catalog-not-started') && !(await f.state()).core?.operation);
-    expect(f.transport.postEmpty).not.toHaveBeenCalled(); expect((await f.state()).core?.queue[0].attempts).toBe(1);
-    expect((await f.state()).catalogStartedAt['20:30']).toBeUndefined();
-    await jest.advanceTimersByTimeAsync(4999); expect(f.transport.postEmpty).not.toHaveBeenCalled();
+    await until(async () => f.events.includes(`${stage}-not-started`) && !(await f.state()).core?.operation);
+    const dispatched = stage === 'catalog' ? 0 : 1;
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(dispatched);
+    expect((await f.state()).core?.queue[0].attempts).toBe(0);
+    expect((await f.state()).catalogStartedAt['20:30']).toBe(stage === 'catalog' ? undefined : Date.now());
+    await jest.advanceTimersByTimeAsync(4999); expect(f.transport.postEmpty).toHaveBeenCalledTimes(dispatched);
     await jest.advanceTimersByTimeAsync(1); await until(() => f.events.includes('offered'));
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
     expect(f.client.withNativeStorageAdmission).toHaveBeenCalledTimes(3);

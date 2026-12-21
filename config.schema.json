@@ -383,7 +383,7 @@
         "properties": {
           "initialDelaySeconds": {
             "title": "Initial Clip Discovery Delay (seconds)",
-            "description": "Wait after a motion notification before looking for recent saved clips from that camera.",
+            "description": "Wait after a motion notification before looking for saved clips. Zero uses the automatic 60-second delay, shortened when the maximum job age is less than two minutes.",
             "type": "integer",
             "default": 60,
             "minimum": 0,
@@ -391,7 +391,7 @@
           },
           "retryIntervalSeconds": {
             "title": "Clip Discovery Retry Delay (seconds)",
-            "description": "Wait before another discovery attempt. Routine catalog refreshes also obey the minimum refresh interval.",
+            "description": "Base wait before retrying discovery. Repeated remote misses back off, and catalog refreshes still obey the minimum refresh interval.",
             "type": "integer",
             "default": 5,
             "minimum": 1,

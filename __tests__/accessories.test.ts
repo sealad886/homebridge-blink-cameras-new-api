@@ -1251,7 +1251,8 @@ describe('Accessory handlers', () => {
     } finally { await runtime.cleanup(); }
   });
 
-  it('retires an IMMIS transport error with fixed diagnostics and no unhandled error', async () => {
+  it.each(['tls-negotiation', 'authentication-interrupted', 'remote-close', 'media-interruption'])(
+    'retires an IMMIS transport error with the fixed %s category', async reason => {
     const api = { startCameraLiveview: jest.fn().mockResolvedValue({
       server: 'immis://8.8.8.8:443/private?client_id=1&token=DUMMY_CAPABILITY', command_id: 456,
     }), getCommandStatus: jest.fn().mockResolvedValue({ status: 'running' }), completeCommand: jest.fn().mockResolvedValue({}) };
@@ -1261,11 +1262,11 @@ describe('Accessory handlers', () => {
     const runtime = streamingRuntime(source);
     try {
       await runtime.prepare(); expect(await runtime.start()).toBeUndefined();
-      expect(() => runtime.transports[0].emit('error', new Error('DUMMY_PRIVATE_ERROR'))).not.toThrow();
+      expect(() => runtime.transports[0].emit('error', new Error('DUMMY_PRIVATE_ERROR'), reason)).not.toThrow();
       await runtime.stop(); await nextTurn();
       expect(runtime.transports[0].retire).toHaveBeenCalled(); expect(runtime.media[0].session.stop).toHaveBeenCalled();
       expect(api.completeCommand).toHaveBeenCalledWith(1, 456, expect.any(Object));
-      expect(log).toHaveBeenCalledWith('Private media transport failed');
+      expect(log).toHaveBeenCalledWith(`Private media transport failed (reason=${reason})`);
       expect(JSON.stringify(log.mock.calls)).not.toMatch(/DUMMY_PRIVATE_ERROR|DUMMY_CAPABILITY/);
       await runtime.prepare('replacement');
     } finally { await runtime.cleanup(); }

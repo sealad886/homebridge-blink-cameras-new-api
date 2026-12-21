@@ -202,7 +202,7 @@ describe('ImmisProxyServer private consumer', () => {
     await proxy.start(); proxy.attachConsumer(consumer()); await flushResolution(); const socket = latestSocket();
     socket.emit('data', Buffer.from([6, 0, 0, 0, 0, 0, 0, 0, 0])); proxy.retire();
     socket.emit('data', packet(Buffer.alloc(0), 1024 * 1024 + 1));
-    expect(errors).toHaveBeenCalledWith(expect.objectContaining({ message: 'IMMIS frame exceeded its budget' }));
+    expect(errors).toHaveBeenCalledWith(expect.objectContaining({ message: 'IMMIS frame exceeded its budget' }), 'media-interruption');
     expect(socket.destroy).toHaveBeenCalledTimes(1); socket.emit('close'); await proxy.whenClosed;
     jest.advanceTimersByTime(1000); expect(socket.destroy).toHaveBeenCalledTimes(1);
   });
@@ -241,7 +241,7 @@ describe('ImmisProxyServer private consumer', () => {
       expect(JSON.stringify(errors.mock.calls)).not.toContain('private-audio-token');
       expect(errors.mock.calls.every(([message]) => String(message).length <= 1040)).toBe(true);
       latestSocket().emit('data', packet(Buffer.alloc(0), 1024 * 1024 + 1));
-      expect(fatal).toHaveBeenCalledWith(expect.any(Error));
+      expect(fatal).toHaveBeenCalledWith(expect.any(Error), 'media-interruption');
       expect(proxy.isServing).toBe(false);
       expect(log).toHaveBeenCalledWith(expect.stringContaining('Suppressed 992'));
     } finally { sender.mockRestore(); audio.destroy(); }

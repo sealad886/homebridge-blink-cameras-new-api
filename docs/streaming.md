@@ -151,6 +151,12 @@ Unknown diagnostics, exceeded metadata error limits, and invalid or incomplete
 output still cause preparation to fail. Live View drains FFmpeg diagnostics
 throughout the session and stops parsing source details after measuring cadence.
 
+When Live View and recording retrieval are waiting for Blink commands, Live View
+goes ahead of queued recording lookups and downloads. A request already sent to
+Blink can finish. The plugin keeps the live session's reservation current while
+the viewer is open, then lets recording retrieval resume subject to its queue
+and retry limits.
+
 ### Input and output quality
 
 Save settings through the [configuration workflow](configuration.md#via-homebridge-ui),
