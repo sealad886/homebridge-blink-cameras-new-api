@@ -58,13 +58,14 @@ export interface ImmisProxyConfig {
   waitForReady?: Promise<void>;
 }
 
-type ImmisFailure = 'destination' | 'tls-negotiation' | 'closed-before-authentication' | 'authentication-interrupted' | 'remote-close' | 'media-interruption';
+type ImmisFailure = 'destination' | 'tls-negotiation' | 'closed-before-authentication' | 'authentication-interrupted' | 'remote-close' | 'media-interruption' | 'first-media-timeout';
 
 export interface ImmisProxyEvents {
   ready: [url: string];
   data: [chunk: Buffer];
   error: [error: Error, reason?: ImmisFailure];
   close: [];
+  firstMediaSilence: [];
   sessionMessage: [payload: Buffer];
 }
 
@@ -162,6 +163,9 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
   private consumer: Writable | null = null;
   private consumerCleanup: (() => void) | null = null;
   private incompleteTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private firstMediaDeadline?: number;
+  private firstMediaTimer?: ReturnType<typeof globalThis.setTimeout>;
+  private silenceRetryTimer?: ReturnType<typeof globalThis.setTimeout>;
   private readonly clientId: number;
   private targetSocket: tls.TLSSocket | null = null;
   private verifiedSocket: tls.TLSSocket | null = null;
@@ -173,6 +177,8 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
   private resolving: Promise<void> | null = null;
   private resolutionController: globalThis.AbortController | null = null;
   private isRunning = false;
+  private stopped: Promise<void> = Promise.resolve();
+  private resolveStopped?: () => void;
   private keepAliveInterval: ReturnType<typeof globalThis.setInterval> | null = null;
   private keepAliveSequence = 0;
   private isCommandReady = false;
@@ -268,12 +274,13 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
     this.bytesBufferedBeforeRetirement = 0;
     this.receivedRetirementResponse = false;
     this.isRunning = true;
+    this.stopped = new Promise<void>(resolve => { this.resolveStopped = resolve; });
     this.safeEmit('ready', 'pipe:0');
     return 'pipe:0';
   }
 
   /** Attach only the child process stdin owned by this session. No socket is exposed. */
-  attachConsumer(consumer: Writable): void {
+  attachConsumer(consumer: Writable, firstMediaDeadline?: number): void {
     if (!this.isRunning || this.retiring) throw new Error('Proxy is not running');
     if (consumer.destroyed || consumer.writableEnded) throw new Error('Consumer is closed');
     if (this.consumer) this.blockedWriters.get(this.consumer)?.();
@@ -284,17 +291,48 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
     consumer.on('close', detach);
     consumer.on('error', detach);
     this.consumerCleanup = () => { consumer.off('close', detach); consumer.off('error', detach); };
-    if (this.isCommandReady && !this.targetSocket) this.connectToImmisServer();
+    if (firstMediaDeadline !== undefined && this.firstMediaDeadline === undefined && !this.receivedMedia) {
+      this.firstMediaDeadline = firstMediaDeadline;
+      this.firstMediaTimer = globalThis.setTimeout(() => {
+        if (!this.isRunning || this.retiring) return;
+        this.retire();
+        this.safeEmit('error', new Error('IMMIS first media timed out'), 'first-media-timeout');
+      }, Math.max(0, firstMediaDeadline - Date.now()));
+    }
+    if (this.isCommandReady && !this.targetSocket && (this.firstMediaDeadline ?? Infinity) > Date.now()) this.connectToImmisServer();
     this.resumeConsumerInput();
+  }
+
+  private clearFirstMediaWatchdog(): void {
+    globalThis.clearTimeout(this.firstMediaTimer);
+    globalThis.clearTimeout(this.silenceRetryTimer);
+    this.firstMediaTimer = undefined;
+    this.silenceRetryTimer = undefined;
+    this.firstMediaDeadline = undefined;
+  }
+
+  private scheduleSilenceRecovery(): void {
+    const socket = this.targetSocket;
+    const silenceMs = 7000;
+    const recoveryBudgetMs = 9000;
+    // A replacement also needs time for bounded retirement and allocation.
+    if (!socket || !this.listenerCount('firstMediaSilence') || this.receivedMedia || this.firstMediaDeadline === undefined ||
+        this.firstMediaDeadline - Date.now() < silenceMs + recoveryBudgetMs) return;
+    this.silenceRetryTimer = globalThis.setTimeout(() => {
+      if (!this.isRunning || this.retiring || this.receivedMedia || this.targetSocket !== socket ||
+          (this.firstMediaDeadline ?? 0) - Date.now() < recoveryBudgetMs) return;
+      this.safeEmit('firstMediaSilence');
+    }, silenceMs);
   }
 
   get retirementResponseReceived(): boolean {
     return this.receivedRetirementResponse;
   }
 
-  /** After stop(), resolves only after owned transport handles close. */
+  /** The proxy can temporarily own no socket while reconnecting. */
   get whenClosed(): Promise<void> {
     return (async () => {
+      await this.stopped;
       while (this.resolving || this.closingHandles.size) {
         if (this.resolving) await this.resolving;
         await Promise.all([...this.closingHandles]);
@@ -515,6 +553,8 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
       clearHandshake();
       if (this.verifiedSocket === socket) this.verifiedSocket = null;
       if (this.targetSocket !== socket) return;
+      globalThis.clearTimeout(this.silenceRetryTimer);
+      this.silenceRetryTimer = undefined;
       this.blockedWriters.get(socket)?.();
       if (!verified && !handshakeFailed && this.isRunning) logRejection('closed_before_handshake');
       this.debug('Immis connection closed');
@@ -659,13 +699,21 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
       } else if (msgtype === ImmisMessageType.VIDEO) {
         // Skip packets without valid MPEG-TS sync byte
         if (payloadLength > 0 && payload[0] === MPEGTS_SYNC_BYTE) {
-          if (!this.receivedMedia) { this.receivedMedia = true; this.log('IMMIS first media received'); }
+          if (!this.receivedMedia) {
+            this.receivedMedia = true;
+            this.clearFirstMediaWatchdog();
+            this.log('IMMIS first media received');
+          }
           this.forwardToClients(payload);
         } else if (payloadLength > 0) {
           this.debug(`Skipping video payload missing MPEG-TS sync byte`);
         }
       } else if (msgtype === ImmisMessageType.AUTH_ACCEPTED && payloadLength === 0) {
-        if (!this.authAccepted) { this.authAccepted = true; this.log('IMMIS authentication accepted'); }
+        if (!this.authAccepted) {
+          this.authAccepted = true;
+          this.log('IMMIS authentication accepted');
+          this.scheduleSilenceRecovery();
+        }
       } else if (msgtype === ImmisMessageType.SESSION_MESSAGE) {
         // Session messages are control-plane updates/ACKs.
         // We don't parse the payload yet; log for telemetry.
@@ -866,6 +914,7 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
    */
   retire(): void {
     if (!this.isRunning || this.retiring) return;
+    this.clearFirstMediaWatchdog();
     const socket = this.targetSocket;
     if (!socket || socket !== this.verifiedSocket || !this.authAccepted || socket.destroyed) { this.stop(); return; }
     this.bytesBufferedBeforeRetirement = this.receiveBuffer.length;
@@ -908,6 +957,7 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
     }
 
     this.isRunning = false;
+    this.clearFirstMediaWatchdog();
     if (this.retirementTimer) globalThis.clearTimeout(this.retirementTimer);
     this.retirementTimer = null;
     this.resolutionController?.abort();
@@ -944,6 +994,8 @@ export class ImmisProxyServer extends EventEmitter<ImmisProxyEvents> {
     this.audioBuffer = Buffer.alloc(0);
 
     this.receiveBuffer = Buffer.alloc(0);
+    this.resolveStopped?.();
+    this.resolveStopped = undefined;
     this.safeEmit('close');
     const suppressed = this.diagnosticBudget.takeSuppressed();
     if (suppressed) this.log(`Suppressed ${suppressed} diagnostic messages`);

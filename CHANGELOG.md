@@ -9,6 +9,28 @@ tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
 
+## [2.1.1-alpha.2] - 2026-12-21
+
+### Changed
+
+- Use a shorter FFmpeg probe when the incoming stream provides enough information
+  to start safely. Other streams keep the standard probe.
+- Let Live View interrupt a recording download. The download can restart from
+  the beginning using the same prepared clip within its original retry limits.
+- Pace repeated Live View starts during the 30-second cooldown after a failure.
+  A viewer can cancel the wait immediately.
+
+### Fixed
+
+- Allow one replacement for a silent, authenticated IMMIS session after Blink
+  confirms retirement of the previous command.
+- Reuse pending cleanup when a viewer disconnects during setup or recovery.
+
+### Upgrade notes
+
+- Existing settings remain valid. Live View can still time out when Blink
+  authenticates a session but sends no video.
+
 ## [2.1.1-alpha.1] - 2026-12-21
 
 ### Changed

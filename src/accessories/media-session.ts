@@ -6,7 +6,7 @@ import { ProtectedRtpStream, MEDIA_OUTPUT_LIMITS, validateMediaOutput, type Medi
 import { openMediaSocket, type OwnedMediaSocket } from './media-socket';
 import { PrivateProtectionWorker } from './srtp-worker';
 import { EXTERNAL_FFMPEG_LIMITS, ExternalFfmpegSetupError } from './external-ffmpeg';
-import { createExternalLiveCodec, type ExternalLiveCodec } from './external-live-codec';
+import { createExternalLiveCodec, type ExternalLiveCodec, type ExternalLiveCodecCallbacks } from './external-live-codec';
 import type { CodecPacket, SourceVideoInfo } from './ffmpeg-packets';
 
 export interface MediaSessionOptions {
@@ -14,6 +14,9 @@ export interface MediaSessionOptions {
   ffmpegPath: string;
   protectionPath: string;
   onSourceInfo?: (info: SourceVideoInfo) => void;
+  onProbeProfile?: ExternalLiveCodecCallbacks['probeProfile'];
+  onFirstEncodedVideo?: () => void;
+  onFirstVideoRtpSent?: () => void;
   video: { output: MediaOutputOptions; localPort: number; width: number; height: number;
     bitrate: number; maxFrames: number; profile: 0 | 1 | 2; level: 0 | 1 | 2; softwarePreset?: 'veryfast' | 'ultrafast' };
   audio?: { output: MediaOutputOptions; localPort: number; codec: 'opus' | 'pcma' | 'pcmu';
@@ -111,6 +114,7 @@ class Session implements OwnedMediaSession {
         audio: a ? { codec: a.codec, rate: a.rate, bitrate: a.bitrate, packetTime: a.packetTime, mtu: a.output.mtu } : undefined }, {
         packet: (packet, signal) => this.#enqueue(packet, signal),
         sourceInfo: info => { try { this.#check(); this.options.onSourceInfo?.(info); } catch { this.fail(); throw unavailable(); } },
+        probeProfile: this.options.onProbeProfile,
       }, this.#cancel.signal);
       this.#check();
       this.#codec.whenClosed.then(() => { if (!this.#finishing && !this.#stopping) this.fail(); });
@@ -132,6 +136,11 @@ class Session implements OwnedMediaSession {
       this.#check(); signal.throwIfAborted(); const size = packet.data.length + 48;
       if (!packet.data.length || size > MEDIA_SESSION_LIMITS.queuedBytes || (packet.stream !== 1 && packet.stream !== 2) ||
           (packet.stream === 2 && (!this.options.audio || packet.duration <= 0n))) throw unavailable();
+      if (packet.stream === 1 && this.options.onFirstEncodedVideo) {
+        const mark = this.options.onFirstEncodedVideo;
+        this.options.onFirstEncodedVideo = undefined;
+        try { mark(); } catch { /* Diagnostics must not interrupt media. */ }
+      }
       const deadline = Date.now() + EXTERNAL_FFMPEG_LIMITS.requestMs;
       while (this.#count >= MEDIA_SESSION_LIMITS.queuedPackets || this.#bytes + size > MEDIA_SESSION_LIMITS.queuedBytes) {
         if (this.#space) throw unavailable();
@@ -171,7 +180,8 @@ class Session implements OwnedMediaSession {
     await budgetedDelay(MEDIA_SESSION_LIMITS.startupMs, { signal: this.#cancel.signal }); this.#check();
     this.#origin = this.#queue[0].pts; this.#anchor = globalThis.performance.now(); const cname = randomUUID();
     for (const stream of this.#streams) stream.rtp = new ProtectedRtpStream(stream.options, stream.codec,
-      this.#origin, randomBytes(4).readUInt32BE(), randomBytes(2).readUInt16BE(), cname, stream.protector, stream.socket);
+      this.#origin, randomBytes(4).readUInt32BE(), randomBytes(2).readUInt16BE(), cname, stream.protector, stream.socket,
+      stream.codec === 'h264' ? this.options.onFirstVideoRtpSent : undefined);
     for (;;) {
       this.#check(); if (this.#ending && !this.#queue.length) return;
       await this.#reports(); const mono = globalThis.performance.now(); const next = this.#queue[0];

@@ -21,7 +21,7 @@ import {
   StreamRequestCallback,
   StreamingRequest,
 } from 'homebridge';
-import { withResponseBudget, withinRequestBudget, RequestOptions, checkRequestBudget } from '../operation-budget';
+import { budgetedDelay, withResponseBudget, withinRequestBudget, RequestOptions, checkRequestBudget } from '../operation-budget';
 import { toHapError } from '../hap-errors';
 import { BlinkApi } from '../blink-api/client';
 import { isBlinkCommandBusy } from '../blink-api/domain-validation';
@@ -273,7 +273,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     this.log = message => { try { log(message); } catch { /* Ignore logger failure. */ } };
     this.errorLog = message => { try { errorLog(message); } catch { /* Ignore logger failure. */ } };
     this.streamingConfig = resolveStreamingConfig(streamingConfig);
-    this.sharedFeed = new SharedCameraFeed((sink, signal) => this.startVendorFeed(sink, signal));
+    this.sharedFeed = new SharedCameraFeed((sink, signal, firstMediaDeadline) => this.startVendorFeed(sink, signal, firstMediaDeadline));
   }
 
   private logError(message: string): void {
@@ -532,22 +532,19 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     }
     const owner: SessionOwner = { phase: 'PREPARING', preparing: true, ports: new Set(), abort: new globalThis.AbortController() };
     this.sessionOwners.set(sessionId, owner);
-    const allocateOwned = async (): Promise<number> => {
-      const port = await allocatePort();
+    const adopt = (port: number): number => {
       owner.ports.add(port); // Adopt late allocations before checking cancellation.
       if (owner.abort.signal.aborted) {
-        releasePort(port);
-        owner.ports.delete(port);
         throw new Error('Streaming preparation cancelled');
       }
       return port;
     };
-    owner.expiry = setTimeout(() => { void this.stopStream(sessionId); }, 30_000);
+    owner.expiry = setTimeout(() => { void this.stopStream(sessionId, owner); }, 30_000);
     owner.expiry.unref?.();
     let response: PrepareStreamResponse;
     try {
       const videoSSRC = randomBytes(4).readUInt32BE(0) || 1;
-      const localVideoPort = await allocateOwned();
+      const localVideoPort = adopt(await allocatePort());
 
       const session: PendingStreamSession = {
         owner,
@@ -563,7 +560,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
 
       if (this.streamingConfig.audio.enabled) {
         const audioSSRC = randomBytes(4).readUInt32BE(0) || 1;
-        const localAudioPort = await allocateOwned();
+        const localAudioPort = adopt(await allocatePort());
         session.audioPort = request.audio.port;
         session.localAudioPort = localAudioPort;
         session.audioCryptoSuite = request.audio.srtpCryptoSuite;
@@ -597,8 +594,8 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     } catch {
       const message = owner.abort.signal.aborted ? 'Streaming preparation cancelled' : 'Stream preparation failed';
       owner.preparing = false;
-      owner.retirement = undefined;
-      await this.stopStream(sessionId);
+      if (owner.release) owner.release();
+      else await this.stopStream(sessionId, owner);
       this.logError(message);
       callback(new Error(message));
       return;
@@ -630,10 +627,13 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
         this.log(`Stream reconfigure requested for session ${sessionId} (unsupported)`);
         callback();
         break;
-      case 'stop':
-        this.log(`Stream stop requested for session ${sessionId}`);
-        void this.stopStream(sessionId).finally(() => callback());
+      case 'stop': {
+        const owner = this.sessionOwners.get(sessionId);
+        if (!owner) return callback();
+        if (!owner.retirement && owner.phase === 'RUNNING') this.log('Stream stop requested');
+        void (owner.retirement ?? this.stopStream(sessionId, owner)).finally(() => callback());
         break;
+      }
     }
   }
 
@@ -642,6 +642,8 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     request: Extract<StreamingRequest, { type: 'start' }>,
     callback: StreamRequestCallback,
   ): Promise<void> {
+    const firstMediaDeadline = Date.now() + 22_000;
+    const startupAt = this.streamingConfig.mediaDebug ? globalThis.performance.now() : undefined;
     const pending = this.pendingSessions.get(sessionId);
     if (!pending) {
       this.log(`No pending session for ${sessionId}`);
@@ -659,18 +661,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       return;
     }
 
-    if (Date.now() < this.streamFailureCooldownUntil) {
-      await this.stopStream(sessionId, pending.owner);
-      callback(new Error('Streaming startup is temporarily unavailable'));
-      return;
-    }
-
-    this.logNegotiation(`Stream output: profile=${this.streamingConfig.video.outputQuality}, width=${request.video.width}, height=${request.video.height}, requestedFps=${request.video.fps}, effectiveFps=${effectiveOutputFps(this.streamingConfig.video.outputQuality, request.video.fps)}`);
-
-    const activeStreamCount = Array.from(this.ongoingSessions.values())
-      .filter((session) => session.owner?.phase !== 'CLOSED')
-      .length;
-    if (activeStreamCount >= this.streamingConfig.maxStreams) {
+    if (this.ongoingSessions.size >= this.streamingConfig.maxStreams) {
       this.log(
         `Stream start rejected for session ${sessionId}: maxStreams=${this.streamingConfig.maxStreams} already reached`,
       );
@@ -690,9 +681,40 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     this.pendingSessions.delete(sessionId);
     this.ongoingSessions.set(sessionId, active);
 
+    // HAP may immediately renegotiate on refusal. Pace only cooldown retries below its 3s warning.
+    const remaining = this.streamFailureCooldownUntil - Date.now();
+    if (remaining > 0) {
+      await budgetedDelay(Math.min(remaining, 2000), { signal: owner.abort.signal }).catch(() => undefined);
+      if (!this.ownsSession(sessionId, active)) return;
+      if (Date.now() < this.streamFailureCooldownUntil) {
+        await this.stopStream(sessionId, owner);
+        return;
+      }
+    }
+
+    this.logNegotiation(`Stream output: profile=${this.streamingConfig.video.outputQuality}, width=${request.video.width}, height=${request.video.height}, requestedFps=${request.video.fps}, effectiveFps=${effectiveOutputFps(this.streamingConfig.video.outputQuality, request.video.fps)}`);
+
+    let markFirstFeedPayload: (() => void) | undefined;
     try {
       // Resolve shipped bytes and validate negotiation before acquiring a vendor capability.
       const mediaOptions = this.buildNativeMediaOptions(request, active);
+      if (startupAt !== undefined) {
+        const mark = (phase: 'feed-payload' | 'decoded-video' | 'encoded-video' | 'video-rtp-sent') => {
+          if (this.ownsSession(sessionId, active)) {
+            this.logNegotiation(`Live startup timing: phase=${phase}, elapsedMs=${Math.round(globalThis.performance.now() - startupAt)}`);
+          }
+        };
+        const observeSource = mediaOptions.onSourceInfo;
+        let firstDecodedVideo = true;
+        mediaOptions.onSourceInfo = info => {
+          if (firstDecodedVideo) { firstDecodedVideo = false; mark('decoded-video'); }
+          observeSource?.(info);
+        };
+        mediaOptions.onFirstEncodedVideo = () => mark('encoded-video');
+        mediaOptions.onFirstVideoRtpSent = () => mark('video-rtp-sent');
+        // This is the first multiplexed payload delivered to this subscriber, including shared feeds.
+        markFirstFeedPayload = () => mark('feed-payload');
+      }
       owner.localStarting = true;
       owner.mediaClosed = false;
       try {
@@ -715,14 +737,19 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       try {
         const media = active.media!;
         active.feed = await this.sharedFeed.subscribe({
-          write: bytes => media.write(bytes),
+          write: bytes => {
+            const mark = markFirstFeedPayload;
+            markFirstFeedPayload = undefined;
+            mark?.();
+            return media.write(bytes);
+          },
           end: () => media.end(),
           fail: () => {
             if (!this.ownsSession(sessionId, active)) return;
             this.markStreamFailure(sessionId, active);
             void this.stopStream(sessionId, owner);
           },
-        }, owner.abort.signal);
+        }, owner.abort.signal, firstMediaDeadline);
         if (!this.ownsSession(sessionId, active)) { await active.feed.stop(); throw new Error('Streaming startup cancelled'); }
       } finally {
         owner.localStarting = false;
@@ -755,12 +782,13 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     if (this.ownsSession(sessionId, active)) this.streamFailureCooldownUntil = Date.now() + 30_000;
   }
 
-  private completeLiveview(commandId: number, immisTerminationResponse: boolean): Promise<void> {
+  private completeLiveview(commandId: number, immisTerminationResponse: boolean, onRetired?: () => void): Promise<void> {
     const retirement = this.remoteRetirement.then(async () => {
       let outcome: string;
       try {
         const result = await withResponseBudget(
-          this.api.completeCommand(this.networkId, commandId, { deadline: Date.now() + 5000,
+          this.api.completeCommand(this.networkId, commandId, { deadline: Date.now() + 5000, transportClosed: true,
+            ...(onRetired ? { onRetired } : {}),
             ...(immisTerminationResponse ? { immisTerminationResponse: true } : {}) }), 5000);
         outcome = result === null ? 'not_found' : result === 'already-retired' ? 'already_retired' : 'acknowledged';
       } catch (error) {
@@ -785,7 +813,6 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     owner.phase = 'RETIRING';
     recordSecurityBoundaryEvent('cancellation');
     owner.abort.abort(new Error('Streaming session retired'));
-    owner.cancelStart?.();
     globalThis.clearTimeout(owner.expiry);
     if (active) {
       active.stopped = true;
@@ -797,7 +824,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     owner.transportClosed = !transportClosure;
     owner.retirement = (async () => {
       const release = (): void => {
-        if (owner.preparing || owner.localStarting || owner.mediaClosed === false || owner.transportClosed === false) return;
+        if (owner.phase === 'CLOSED' || owner.preparing || owner.localStarting || owner.mediaClosed === false || owner.transportClosed === false) return;
         for (const port of owner.ports) releasePort(port);
         owner.ports.clear(); owner.phase = 'CLOSED';
         const session = active ?? pending;
@@ -817,11 +844,14 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       }
       release();
     })();
+    // HAP may synchronously issue STOP from the START error callback.
+    owner.cancelStart?.();
     return owner.retirement;
   }
 
-  private async requestLiveView(viewerSignal: globalThis.AbortSignal): Promise<{ server: string; command_id?: number; polling_interval?: number; continue_interval?: number; id?: number; }> {
-    const options = { viewerSignal };
+  private async requestLiveView(viewerSignal: globalThis.AbortSignal, recoveryDeadline?: number): Promise<{ server: string; command_id?: number; polling_interval?: number; continue_interval?: number; id?: number; }> {
+    const options = { viewerSignal, ...(recoveryDeadline === undefined ? {} :
+      { deadline: recoveryDeadline, queueDeadline: recoveryDeadline, retryConflicts: false as const }) };
     switch (this.deviceType) {
       case 'camera':
         return this.api.startCameraLiveview(this.networkId, this.deviceId, undefined, undefined, options);
@@ -833,7 +863,7 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
   }
 
   /** One authenticated vendor transport shared by simultaneous live viewers. */
-  private async startVendorFeed(sink: FeedSink, signal: globalThis.AbortSignal): Promise<FeedHandle> {
+  private async startVendorFeed(sink: FeedSink, signal: globalThis.AbortSignal, firstMediaDeadline?: number): Promise<FeedHandle> {
     signal.throwIfAborted();
     if (!this.cameraActive || !this.isDeviceAvailable()) throw new Error('Camera feed unavailable');
     let lease: FeedLease | undefined;
@@ -846,8 +876,9 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
     let stopping: Promise<void> | undefined;
     let allocationDuty: Promise<void> | undefined;
     let commandRetirement: Promise<void> | undefined;
-    const retireCommand = (): Promise<void> => commandId
-      ? commandRetirement ??= this.completeLiveview(commandId, proxy?.retirementResponseReceived === true) : Promise.resolve();
+    let recovery: 'available' | 'retiring' | 'used' = 'available';
+    const retireCommand = (onRetired?: () => void): Promise<void> => commandId
+      ? commandRetirement ??= this.completeLiveview(commandId, proxy?.retirementResponseReceived === true, onRetired) : Promise.resolve();
     let finish!: () => void;
     const whenClosed = new Promise<void>(resolve => { finish = resolve; });
     const stop = (): Promise<void> => {
@@ -855,7 +886,11 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       abort.abort(); globalThis.clearTimeout(timer);
       signal.removeEventListener('abort', cancelled);
       stopping = (async () => {
-        proxy?.retire(); void broker?.stop(); consumer?.destroy();
+        if (recovery !== 'retiring') {
+          proxy?.retire();
+          consumer?.destroy();
+        }
+        void broker?.stop();
         await Promise.all([proxy?.whenClosed, broker?.whenClosed]);
         if (commandId) void retireCommand();
         finish();
@@ -877,17 +912,8 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       this.logError(`Private media transport failed (reason=${reason})`);
       try { sink.fail(); } finally { void stop(); }
     };
-    signal.addEventListener('abort', cancelled, { once: true });
-    try {
-      if (this.beforeLiveview) {
-        const options = { signal: abort.signal, deadline: Date.now() + 12_000 };
-        await withinRequestBudget(this.beforeLiveview(options), options);
-      }
-      await withinRequestBudget(Promise.all([this.remoteRetirement, this.feedRetirement, ...this.remoteAllocations]),
-        { signal: abort.signal, deadline: Date.now() + 4000 });
-      abort.signal.throwIfAborted();
-      lease = this.acquireFeed?.();
-      const allocation = this.requestLiveView(abort.signal).then(async liveview => {
+    const allocate = (recoveryDeadline?: number) => {
+      const allocation = this.requestLiveView(abort.signal, recoveryDeadline).then(async liveview => {
         commandId = liveview.command_id ?? liveview.id;
         if (abort.signal.aborted) {
           await retireCommand();
@@ -899,46 +925,97 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       allocationDuty = duty;
       this.remoteAllocations.add(duty);
       void duty.then(() => this.remoteAllocations.delete(duty));
-      const liveview = await withinRequestBudget(allocation, { signal: abort.signal, deadline: Date.now() + 25000 });
+      return allocation;
+    };
+    const pollCommand = (pollingInterval?: number) => {
+      const ownedCommand = commandId;
+      if (!ownedCommand) return;
+      const interval = Math.max(1, Math.min(60, Number.isFinite(pollingInterval) && pollingInterval! > 0 ? pollingInterval! : 5)) * 1000;
+      const current = () => !abort.signal.aborted && recovery !== 'retiring' && commandId === ownedCommand;
+      const poll = async (): Promise<void> => {
+        if (!current()) return;
+        try {
+          const status = await this.api.getCommandStatus(this.networkId, ownedCommand, { signal: abort.signal, deadline: Date.now() + 30_000 });
+          if (!current()) return;
+          if (status.complete === true && typeof status.status === 'number' && Number.isSafeInteger(status.status)
+            && status.status !== 0 && isBlinkCommandBusy(status.status_code)) {
+            this.log('Blink reported a busy live-view command.');
+            failed('blink-command-busy');
+            return;
+          }
+          if (status.complete || status.status === 'complete' || status.status === 'failed') return;
+        } catch { if (!current()) return; this.logError('Live view polling failed'); }
+        timer = setTimeout(() => { void poll(); }, interval);
+      };
+      void poll();
+    };
+    const recover = async (oldProxy: ImmisProxyServer) => {
+      if (abort.signal.aborted || recovery !== 'available' || !commandId || firstMediaDeadline === undefined) return;
+      recovery = 'retiring';
+      globalThis.clearTimeout(timer);
+      this.log('IMMIS recovering authenticated media silence with one fresh session');
+      try {
+        oldProxy.retire();
+        consumer?.destroy();
+        await withinRequestBudget(oldProxy.whenClosed, { signal: abort.signal, deadline: firstMediaDeadline });
+        let replacement: ReturnType<typeof allocate> | undefined;
+        await retireCommand(() => {
+          if (abort.signal.aborted || firstMediaDeadline - Date.now() < 3000) return;
+          commandId = undefined;
+          commandRetirement = undefined;
+          proxy = undefined;
+          consumer = undefined;
+          replacement = allocate(firstMediaDeadline);
+        });
+        if (!replacement) throw new Error('Live view retirement unconfirmed or recovery budget exhausted');
+        const liveview = await withinRequestBudget(replacement, { signal: abort.signal, deadline: firstMediaDeadline });
+        abort.signal.throwIfAborted();
+        if (!liveview.server?.startsWith('immis://')) throw new Error('Live view recovery transport unavailable');
+        recovery = 'used';
+        await attachImmis(liveview.server);
+        pollCommand(liveview.polling_interval);
+      } catch {
+        if (!abort.signal.aborted) failed('first-media-recovery-failed');
+      }
+    };
+    const attachImmis = async (url: string) => {
+      const ownedProxy = new ImmisProxyServer({ immisUrl: url, serial: this.serial,
+        log: message => this.log(message), errorLog: message => this.logError(message),
+        debug: this.streamingConfig.mediaDebug, verifyTls: true });
+      proxy = ownedProxy;
+      const current = () => proxy === ownedProxy && recovery !== 'retiring' && !abort.signal.aborted;
+      ownedProxy.on('error', (_error, reason) => { if (current()) failed(reason); });
+      if (commandId && recovery === 'available') {
+        ownedProxy.once('firstMediaSilence', () => { if (current()) void recover(ownedProxy); });
+      }
+      consumer = new Writable({ write(bytes: Buffer, _encoding, done) {
+        void sink.write(bytes).then(() => done(), () => done(new Error('Private media unavailable')));
+      } });
+      consumer.on('error', () => { if (current()) failed(); });
+      await ownedProxy.start(); abort.signal.throwIfAborted(); ownedProxy.attachConsumer(consumer, firstMediaDeadline);
+      void ownedProxy.whenClosed.then(() => { if (current()) failed('remote-close'); });
+    };
+    signal.addEventListener('abort', cancelled, { once: true });
+    try {
+      if (this.beforeLiveview) {
+        const options = { signal: abort.signal, deadline: Date.now() + 12_000 };
+        await withinRequestBudget(this.beforeLiveview(options), options);
+      }
+      await withinRequestBudget(Promise.all([this.remoteRetirement, this.feedRetirement, ...this.remoteAllocations]),
+        { signal: abort.signal, deadline: Date.now() + 4000 });
+      abort.signal.throwIfAborted();
+      lease = this.acquireFeed?.();
+      const liveview = await withinRequestBudget(allocate(), { signal: abort.signal, deadline: Date.now() + 25000 });
       abort.signal.throwIfAborted();
       if (!liveview.server) throw new Error('Camera feed unavailable');
-      if (liveview.server.startsWith('immis://')) {
-        proxy = new ImmisProxyServer({ immisUrl: liveview.server, serial: this.serial,
-          log: message => this.log(message), errorLog: message => this.logError(message),
-          debug: this.streamingConfig.mediaDebug, verifyTls: true });
-        proxy.on('error', (_error, reason) => failed(reason));
-        consumer = new Writable({ write(bytes: Buffer, _encoding, done) {
-          void sink.write(bytes).then(() => done(), () => done(new Error('Private media unavailable')));
-        } });
-        consumer.on('error', () => failed());
-        await proxy.start(); abort.signal.throwIfAborted(); proxy.attachConsumer(consumer);
-        void proxy.whenClosed.then(() => { if (!abort.signal.aborted) failed('remote-close'); });
-      } else {
+      if (liveview.server.startsWith('immis://')) await attachImmis(liveview.server);
+      else {
         broker = new OwnedRtspBroker(liveview.server, { write: bytes => sink.write(bytes), close: () => sink.end() },
           { error: (_error, reason) => failed(reason) }, abort.signal);
         await broker.start(); abort.signal.throwIfAborted();
         void broker.whenClosed.then(() => { if (!abort.signal.aborted) failed('remote-close'); });
       }
-      if (commandId) {
-        const ownedCommand = commandId;
-        const interval = Math.max(1, Math.min(60, Number.isFinite(liveview.polling_interval) && liveview.polling_interval! > 0 ? liveview.polling_interval! : 5)) * 1000;
-        const poll = async (): Promise<void> => {
-          if (abort.signal.aborted) return;
-          try {
-            const status = await this.api.getCommandStatus(this.networkId, ownedCommand, { signal: abort.signal, deadline: Date.now() + 30_000 });
-            if (abort.signal.aborted) return;
-            if (status.complete === true && typeof status.status === 'number' && Number.isSafeInteger(status.status)
-              && status.status !== 0 && isBlinkCommandBusy(status.status_code)) {
-              this.log('Blink reported a busy live-view command.');
-              failed('blink-command-busy');
-              return;
-            }
-            if (status.complete || status.status === 'complete' || status.status === 'failed') return;
-          } catch { if (abort.signal.aborted) return; this.logError('Live view polling failed'); }
-          timer = setTimeout(() => { void poll(); }, interval);
-        };
-        void poll();
-      }
+      pollCommand(liveview.polling_interval);
       return { whenClosed, stop };
     } catch (error) {
       if (error instanceof FeedAdmissionError) this.logError(error.message);
@@ -971,7 +1048,10 @@ export class BlinkCameraSource implements CameraStreamingDelegate {
       bitrate: this.getVideoBitrate(request.video.max_bit_rate) * 1000, maxFrames: 9000,
       profile: request.video.profile as 0 | 1 | 2, level: request.video.level as 0 | 1 | 2,
       softwarePreset: this.streamingConfig.video.softwarePreset,
-    }, onSourceInfo: info => {
+    }, onProbeProfile: this.streamingConfig.mediaDebug ? (fast, reason, trigger, streamTypes) =>
+      this.logNegotiation(`Live probe: profile=${fast ? 'fast' : 'standard'} reason=${reason} trigger=${trigger}` +
+        (streamTypes ? ` pmtTypes=${streamTypes}` : '')) : undefined,
+    onSourceInfo: info => {
       if (!this.ownsSession(active.sessionId, active)) return;
       const observation = { width: info.width, height: info.height,
         ...(info.fpsNumerator ? { fps: info.fpsNumerator / info.fpsDenominator } : {}) };

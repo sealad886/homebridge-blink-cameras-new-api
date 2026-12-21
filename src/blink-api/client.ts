@@ -8,8 +8,8 @@ import { URL } from 'node:url';
 import { cloudRecordingPath, decodeCloudRecordingPage, isCloudRecordingDevice,
   type CloudRecordingClip, type CloudRecordingDevice } from './cloud-recordings';
 import { removeOwnerOnlyFile } from './secure-json-file';
-import type { NativeStorageScope, NativeStorageState, NativeStorageTransport, NativeStorageRoute,
-  NativeStorageRequestOptions, NativeStoredMedia } from './native-storage';
+import { NativeStorageMediaDeferred, type NativeStorageScope, type NativeStorageState, type NativeStorageTransport, type NativeStorageRoute,
+  type NativeStorageRequestOptions, type NativeStoredMedia } from './native-storage';
 /**
  * Blink API Client
  *
@@ -159,6 +159,7 @@ interface NativeStorageFence extends NativeStorageScope {
   operationId: string;
   kind: 'catalog' | 'clip';
   phase: string;
+  mediaRetry?: 'available' | 'used';
   commandId?: number;
   expiresAt?: number;
   clip?: { manifestId: number; clipId: number; mediaUrl: string | null };
@@ -171,7 +172,7 @@ interface CommandAdmission {
   commandId?: number;
   retrySignal?: globalThis.AbortSignal;
 }
-type LiveViewRequestOptions = RequestOptions & { viewerSignal?: globalThis.AbortSignal };
+type LiveViewRequestOptions = RequestOptions & { viewerSignal?: globalThis.AbortSignal; retryConflicts?: false };
 interface CommandRequestOptions extends RequestOptions {
   generation: number;
   mutationAcknowledged: boolean;
@@ -181,6 +182,7 @@ interface PendingCommand {
   kind: CommandAdmission['kind'];
   run(): Promise<void>;
   reject(error: unknown): void;
+  waitingLiveView?: () => boolean;
 }
 
 export class BlinkApi {
@@ -197,6 +199,7 @@ export class BlinkApi {
   private readonly debug: boolean;
   private readonly nativeStorageFences = new Map<string, NativeStorageFence>();
   private activeNativeAdmission?: { operationId: string; scope: NativeStorageScope; canPost: boolean; expiresAt: number };
+  private nativeMediaTransfer?: globalThis.AbortController;
   private liveViewOwner?: BlinkLiveViewOwnership;
   private liveViewLifetime?: { stop(): void };
   private stateCommandOwner?: BlinkStateCommandOwnership;
@@ -347,12 +350,21 @@ export class BlinkApi {
     };
     let entry!: PendingCommand;
     const command = new Promise<T>((resolve, reject) => {
-      entry = { kind: admission.kind, run: () => execute().then(resolve, reject), reject };
+      entry = { kind: admission.kind, run: () => execute().then(resolve, reject), reject,
+        waitingLiveView: admission.kind === 'liveview' ? () => generation === this.writerGeneration
+          && !options.signal?.aborted && !admission.retrySignal?.aborted
+          && Math.min(options.queueDeadline ?? Infinity, options.deadline ?? Infinity) > Date.now() : undefined };
       this.pendingCommands.push(entry);
     });
     const settled = () => { if (generation === this.writerGeneration) this.queuedStateCommands--; };
     this.stateCommandTail = Promise.all([this.stateCommandTail, command.then(settled, settled)]).then(() => undefined);
-    void Promise.resolve().then(() => this.runNextCommand());
+    void Promise.resolve().then(() => {
+      const transfer = this.nativeMediaTransfer;
+      if (entry.waitingLiveView && transfer && !transfer.signal.aborted && this.hasAdmissibleLiveView()) {
+        transfer.abort();
+      }
+      this.runNextCommand();
+    });
     if (options.queueDeadline === undefined && !admission.retrySignal && !options.signal) return command;
     return new Promise<T>((resolve, reject) => {
       const cancel = (error: unknown) => {
@@ -384,10 +396,25 @@ export class BlinkApi {
     });
   }
 
+  private hasWaitingLiveView(): boolean {
+    return this.pendingCommands.some(entry => entry.waitingLiveView?.());
+  }
+
+  private hasAdmissibleLiveView(): boolean {
+    if (!this.hasWaitingLiveView()) return false;
+    try { this.assertCommandAdmission({ kind: 'liveview' }); return true; }
+    catch { return false; }
+  }
+
+  private deferNativeMedia(fence: NativeStorageFence, interrupted = false): never {
+    fence.mediaRetry ??= 'available';
+    throw new NativeStorageMediaDeferred(interrupted);
+  }
+
   private runNextCommand(): void {
     if (this.commandRunning) return;
     // Preserve foreground FIFO order while skipping waiting storage for a live request.
-    const index = this.pendingCommands.some(entry => entry.kind === 'liveview')
+    const index = this.hasWaitingLiveView()
       ? this.pendingCommands.findIndex(entry => entry.kind !== 'storage') : 0;
     const next = this.pendingCommands.splice(index, 1)[0];
     if (!next) return;
@@ -457,9 +484,18 @@ export class BlinkApi {
     // Closing an owned view can resolve a restored conflict; never clean up an unrelated command.
     if (admission.kind === 'retire' && matchesLive) return;
     for (const fence of this.nativeStorageFences.values()) {
+      // A prepared clip has durable proof that its vendor command finished.
+      if (fence.kind === 'clip' && fence.phase === 'prepared' &&
+        (admission.kind === 'liveview' || (admission.kind === 'update' && matchesLive))) continue;
       if (admission.kind !== 'storage' || !admission.scope || fence.operationId !== admission.operationId ||
         this.nativeScopeKey(fence) !== this.nativeScopeKey(admission.scope)) {
         throw new BlinkOperationNotStartedError('storage-pending');
+      }
+    }
+    if (live && admission.kind === 'storage' && admission.scope) {
+      const fence = this.nativeStorageFences.get(this.nativeScopeKey(admission.scope));
+      if (fence?.kind === 'clip' && fence.phase === 'prepared' && fence.operationId === admission.operationId) {
+        this.deferNativeMedia(fence);
       }
     }
     if (live && !(admission.kind === 'update' && matchesLive && live.phase === 'active')) {
@@ -471,8 +507,11 @@ export class BlinkApi {
   setNativeStorageOwner(scope: NativeStorageScope, state: NativeStorageState): void {
     const key = this.nativeScopeKey(scope);
     const fence = this.nativeStorageFence(scope, state);
-    if (fence) this.nativeStorageFences.set(key, fence);
-    else this.nativeStorageFences.delete(key);
+    if (fence) {
+      const previous = this.nativeStorageFences.get(key);
+      if (previous?.operationId === fence.operationId && fence.phase === 'prepared') fence.mediaRetry = previous.mediaRetry;
+      this.nativeStorageFences.set(key, fence);
+    } else this.nativeStorageFences.delete(key);
   }
 
   private nativeStorageFence(scope: NativeStorageScope, state: NativeStorageState): NativeStorageFence | undefined {
@@ -851,7 +890,7 @@ export class BlinkApi {
     finally { this.reconcilingStateCommand = false; settled(); this.stateCommandReconciliation = undefined; }
   }
 
-  getRemoteOperationState(): { storage: Omit<NativeStorageFence, 'clip'>[];
+  getRemoteOperationState(): { storage: Omit<NativeStorageFence, 'clip' | 'mediaRetry'>[];
     liveView?: BlinkLiveViewOwnership; stateCommand?: BlinkStateCommandOwnership; persistenceFailed: boolean;
     abandoned?: BlinkAbandonedOperation[] } {
     this.expireOperationOwners();
@@ -939,6 +978,7 @@ export class BlinkApi {
         const response = await checked.http.post(checked.path, undefined, [], { ...this.nativeHttpOptions(request, 'command'), beforeDispatch: () => {
           current();
           this.assertCommandAdmission({ kind: 'storage', scope, operationId: reservation.operationId });
+          if (this.hasWaitingLiveView()) throw new BlinkOperationNotStartedError('liveview-pending');
         } });
         try { current(); } catch (error) { throw afterWorkFailure(error, true); }
         return response;
@@ -961,8 +1001,39 @@ export class BlinkApi {
         }
         this.assertCommandAdmission({ kind: 'storage', scope, operationId: reservation.operationId });
         const checked = new URL(this.validateNativeMediaUrl(location, scope, fence.clip));
-        return this.downloadRecordingMedia(checked.pathname.slice(1) + checked.search, directory, request,
-          this.captureNativeAuthority(scope, request));
+        if (this.hasAdmissibleLiveView()) this.deferNativeMedia(fence);
+        const transfer = new globalThis.AbortController();
+        const options = { ...request, deadline: Math.min(request.deadline ?? Infinity, reservation.expiresAt, fence.expiresAt ?? Infinity),
+          signal: request.signal ? globalThis.AbortSignal.any([request.signal, transfer.signal]) : transfer.signal };
+        this.nativeMediaTransfer = transfer;
+        try {
+          const authority = this.captureNativeAuthority(scope, options);
+          const resourcePath = checked.pathname.slice(1) + checked.search;
+          for (;;) {
+            try { return await this.downloadRecordingMedia(resourcePath, directory, options, authority); }
+            catch (error) {
+              if (transfer.signal.aborted && !request.signal?.aborted) {
+                this.deferNativeMedia(fence, true);
+              }
+              if (!fence.mediaRetry || options.signal.aborted) throw error;
+              const http = error instanceof BlinkHttpError ? error : undefined;
+              const timeout = error instanceof OperationTimeoutError || http?.status === 408
+                || http?.networkDiagnostic?.type === 'timeout' || http?.networkDiagnostic?.type === 'connect-timeout';
+              const transient = http?.failure === 'network' || [502, 503, 504].includes(http?.status ?? 0);
+              const reason = timeout ? 'timeout' : transient ? 'transient' : http ? 'rejected' : 'local-failure';
+              if (fence.mediaRetry === 'available' && (timeout || transient) && options.deadline > Date.now()) {
+                authority(); // The retry inherits the same receipt, signal, and deadline.
+                fence.mediaRetry = 'used';
+                this.log.info(`[NativeStorage] Paused clip media GET retry (reason=${reason})`);
+                continue;
+              }
+              this.log.warn(`[NativeStorage] Paused clip media GET failed (reason=${reason})`);
+              throw error;
+            }
+          }
+        } finally {
+          if (this.nativeMediaTransfer === transfer) this.nativeMediaTransfer = undefined;
+        }
       },
     };
   }
@@ -1966,7 +2037,7 @@ export class BlinkApi {
   }
 
   private startOwnedLiveView(kind: BlinkCameraKind, networkId: number, deviceId: number, intent: string,
-    motionEventStartTime: string | null | undefined, { viewerSignal, ...options }: LiveViewRequestOptions): Promise<BlinkLiveVideoResponse> {
+    motionEventStartTime: string | null | undefined, { viewerSignal, retryConflicts, ...options }: LiveViewRequestOptions): Promise<BlinkLiveVideoResponse> {
     requireRemoteId(networkId); requireRemoteId(deviceId);
     return this.queueStateCommand('LiveView', async execution => {
       checkRequestBudget({ signal: viewerSignal });
@@ -2014,7 +2085,7 @@ export class BlinkApi {
           owner.reservationId, generation);
         throw error;
       }
-    }, [1000, 2000, 4000], undefined, options, { kind: 'liveview', retrySignal: viewerSignal });
+    }, retryConflicts === false ? [] : [1000, 2000, 4000], undefined, options, { kind: 'liveview', retrySignal: viewerSignal });
   }
 
   /**
@@ -2098,11 +2169,11 @@ export class BlinkApi {
    * Source: API Dossier Section 3.10 - POST /accounts/{account_id}/networks/{network}/commands/{command}/done
    * Note: No version prefix - uses root URL (without /api/)
    *
-   * Android 59.2 declares a Unit response. A missing command (404) needs an
-   * authenticated IMMIS termination response before releasing an active owner.
+   * Android 59.2 declares a Unit response. A missing command requires
+   * authenticated termination or independently confirmed command absence.
    */
   async completeCommand(networkId: number, commandId: number,
-    options?: RequestOptions & { immisTerminationResponse?: true }): Promise<void | null | 'already-retired'> {
+    options?: RequestOptions & { immisTerminationResponse?: true; transportClosed?: true; onRetired?: () => void }): Promise<void | null | 'already-retired'> {
     requireRemoteId(networkId);
     requireRemoteId(commandId);
     checkRequestBudget(options);
@@ -2120,6 +2191,7 @@ export class BlinkApi {
       if (owned && owned.accountId !== accountId) throw new BlinkOperationNotStartedError('ownership-unavailable');
       if (owned) await this.persistLiveViewOwner({ ...owned, phase: 'retiring' }, owned.reservationId, generation);
       let acknowledged = false;
+      let alreadyRetired = false;
       try {
         await this.sharedRootHttp.post<void>(`accounts/${accountId}/networks/${networkId}/commands/${commandId}/done`,
           undefined, [404], { ...execution, responseType: 'void', retry: false, beforeDispatch: current });
@@ -2134,21 +2206,39 @@ export class BlinkApi {
         }
       } catch (error) {
         const missing = !acknowledged && isBlinkPostRefusal(error) && error.status === 404;
-        if (missing && owned?.phase === 'active' && options?.immisTerminationResponse === true) {
+        if (missing && owned && (options?.immisTerminationResponse === true ||
+          (options?.transportClosed === true && await this.isLiveCommandMissing(accountId, networkId, commandId, execution, current)))) {
           current();
           if (!await this.persistLiveViewOwner(undefined, owned.reservationId, generation)) {
             throw new BlinkOperationNotStartedError('ownership-unavailable');
           }
           execution.beforeDispatch();
           authority(true);
-          return 'already-retired';
+          alreadyRetired = true;
+        } else {
+          if (owned) await this.persistLiveViewOwner({ ...owned, phase: 'unresolved',
+            retirementAcknowledged: acknowledged || owned.retirementAcknowledged }, owned.reservationId, generation);
+          if (missing) return null;
+          throw error;
         }
-        if (owned) await this.persistLiveViewOwner({ ...owned, phase: 'unresolved',
-          retirementAcknowledged: acknowledged || owned.retirementAcknowledged }, owned.reservationId, generation);
-        if (missing) return null;
-        throw error;
       }
+      // Queue the replacement before allowing waiting storage to claim this slot.
+      if (owned) options?.onRetired?.();
+      return alreadyRetired ? 'already-retired' : undefined;
     }, [], undefined, options, { kind: 'retire', networkId, commandId });
+  }
+
+  private async isLiveCommandMissing(accountId: number, networkId: number, commandId: number,
+    options: CommandRequestOptions, current: () => void): Promise<boolean> {
+    try {
+      await this.sharedRootHttp.get(`accounts/${accountId}/networks/${networkId}/commands/${commandId}`,
+        { ...options, retry: false, responseKind: 'command', maxResponseBytes: 256 * 1024, beforeDispatch: current });
+    } catch (error) {
+      current();
+      return error instanceof BlinkHttpError && error.failure === 'http' && error.method === 'GET' && error.status === 404
+        && (error as BlinkHttpError & { dispatched?: boolean }).dispatched !== false;
+    }
+    return false;
   }
 
   private async confirmLiveViewRetirement(owner: BlinkLiveViewOwnership, options: CommandRequestOptions): Promise<boolean> {

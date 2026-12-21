@@ -13,7 +13,7 @@ import { BLINK_FIREBASE_CLIENT } from '../src/blink-api/fcm-config';
 import { BlinkHttpError } from '../src/blink-api/http';
 import { FcmEventSource, type FcmEventSourceOptions } from '../src/blink-api/fcm/source';
 import { FCM_BUNDLE_ID, type Credentials, type FcmNotification, type FcmReceiverState, type FcmWorkerHandle, type WorkerCommand } from '../src/blink-api/fcm/types';
-import type { NativeStorageTransport, NativeStoredMedia } from '../src/blink-api/native-storage';
+import { NativeStorageMediaDeferred, type NativeStorageTransport, type NativeStoredMedia } from '../src/blink-api/native-storage';
 import type { NativeMotionDevice } from '../src/blink-api/motion-events';
 import { writeOwnerOnlyJsonFile } from '../src/blink-api/secure-json-file';
 import * as secureJson from '../src/blink-api/secure-json-file';
@@ -788,6 +788,24 @@ describe('native recording runtime composition', () => {
     await until(() => f.events.includes('offered'));
     expect(f.transport.postEmpty).toHaveBeenCalledTimes(3); expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
     expect(f.setDemand).toHaveBeenCalledTimes(1); expect(f.reconnectSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('backs off repeated media interruptions while retaining the same prepared clip', async () => {
+    const f = await setup({ config: { initialDelaySeconds: 0, retryIntervalSeconds: 1 } });
+    f.transport.downloadMedia.mockRejectedValueOnce(new NativeStorageMediaDeferred(true))
+      .mockRejectedValueOnce(new NativeStorageMediaDeferred(true));
+    await f.push();
+    await jest.advanceTimersByTimeAsync(0);
+    await until(() => f.events.includes('download-paused-for-live-view'));
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1);
+    await until(() => f.events.includes('downloaded'));
+    expect(f.transport.downloadMedia).toHaveBeenCalledTimes(3);
+    expect(f.transport.postEmpty).toHaveBeenCalledTimes(2);
   });
 
   it('leaves an in-flight native acquisition unchanged during explicit connection retry', async () => {

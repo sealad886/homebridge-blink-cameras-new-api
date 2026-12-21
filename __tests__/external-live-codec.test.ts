@@ -1,11 +1,14 @@
 import { Buffer } from 'node:buffer';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import process from 'node:process';
+import { PassThrough, Writable } from 'node:stream';
 import { withinRequestBudget } from '../src/operation-budget';
 import { createExternalLiveCodec, liveFfmpegArguments, type ExternalLiveCodecOptions } from '../src/accessories/external-live-codec';
 import { ExternalFfmpegSetupError, probeExternalFfmpeg, resolveExternalFfmpegPath, type ExternalFfmpegProcessOptions } from '../src/accessories/external-ffmpeg';
 import type { CodecPacket } from '../src/accessories/ffmpeg-packets';
+import { classifyLiveProbeBootstrap, type LiveProbeInventory } from '../src/accessories/live-probe-prefix';
 
 const ffmpeg = (() => { try { return resolveExternalFfmpegPath(process.env.BLINK_FFMPEG_TEST_PATH ?? (existsSync('/opt/homebrew/bin/ffmpeg') ? '/opt/homebrew/bin/ffmpeg' : 'ffmpeg')); } catch { return undefined; } })();
 // The test seam runs the external codec directly; product always uses the separately qualified protection launcher.
@@ -154,13 +157,215 @@ test('missing installation produces actionable fixed setup error without exposin
     await session.whenClosed; expect(session.failed).toBe(true);
   } finally { await session.stop(); input.fill(0); }
 }, 10000);
-(ffmpeg ? test : test.skip)('STOP interrupts an input-starved real codec and waits for actual child closure', async () => {
+(ffmpeg ? test : test.skip)('STOP before any input closes without launching a codec', async () => {
   let child: ReturnType<typeof spawn> | undefined;
   const session = await createExternalLiveCodec(options(), { packet: async () => {} }, new globalThis.AbortController().signal,
     { launch: (command, args, value) => { child = direct(command, args, value); return child; }, probe: async () => ({ version: 'test' }) });
-  await session.stop(); expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true); expect(session.failed).toBe(false);
+  await session.stop(); expect(child).toBeUndefined(); expect(session.failed).toBe(false);
   await expect(session.write(Buffer.from([1]))).rejects.toThrow('External live codec unavailable');
 });
+test.each(['timeout', 'STOP'] as const)('bounds a timer-started prefix flush on %s and fences delayed child closure', async outcome => {
+  jest.useFakeTimers();
+  const write = jest.fn(), kill = jest.fn();
+  const stdin = new Writable({ write }), stderr = new PassThrough();
+  const outputs = [new PassThrough(), new PassThrough(), new PassThrough()];
+  const child = Object.assign(new EventEmitter(), { stdin, stderr, stdio: [stdin, null, stderr, ...outputs], kill });
+  const owner = new globalThis.AbortController();
+  const session = await createExternalLiveCodec({ ...options(), ffmpegPath: process.execPath },
+    { packet: async () => {} }, owner.signal, { launch: () => child as unknown as ChildProcess, probe: async () => ({ version: 'test' }) });
+  try {
+    await session.write(Buffer.from([0x47]));
+    await jest.advanceTimersByTimeAsync(200);
+    expect(write).toHaveBeenCalledTimes(1);
+    const next = expect(session.write(Buffer.from([0]))).rejects.toThrow('External live codec unavailable');
+    if (outcome === 'STOP') owner.abort();
+    else await jest.advanceTimersByTimeAsync(2_000);
+    expect(kill).toHaveBeenCalledWith('SIGTERM');
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(session.failed).toBe(outcome === 'timeout');
+    stdin.destroy(); stderr.destroy(); for (const pipe of outputs) pipe.destroy();
+    child.emit('close', null);
+    await next;
+    await session.whenClosed;
+  } finally {
+    const stopped = session.stop();
+    for (const pipe of outputs) pipe.destroy();
+    child.emit('close', null);
+    await stopped;
+    jest.useRealTimers();
+  }
+});
+(ffmpeg ? test : test.skip)('shortens probing only after a fragmented random-access start identifies its video and audio', async () => {
+  const input = fixture(false);
+  const profile = jest.fn(), packets = jest.fn(async () => {});
+  const session = await createExternalLiveCodec(options('opus'), { packet: packets, probeProfile: profile },
+    new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+  try {
+    for (let at = 0; at < input.length; at += 311) await session.write(input.subarray(at, at + 311));
+    await session.end();
+    expect(profile).toHaveBeenCalledTimes(1);
+    expect(profile).toHaveBeenCalledWith(true, 'ready', 'bootstrap', '1b,0f');
+    expect(packets).toHaveBeenCalled();
+  } finally { await session.stop(); input.fill(0); }
+});
+(ffmpeg ? test : test.skip)('rechecks the final undersized fragment when the startup prefix timer expires', async () => {
+  const input = fixture(false), profile = jest.fn();
+  let ready!: () => void;
+  const selected = new Promise<void>(resolve => { ready = resolve; });
+  const session = await createExternalLiveCodec(options('opus'), {
+    packet: async () => {}, probeProfile: (...args) => { profile(...args); ready(); },
+  }, new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+  try {
+    let length = 188;
+    while (length <= input.length && classifyLiveProbeBootstrap(input.subarray(0, length), true) !== 'ready') length += 188;
+    expect(length).toBeLessThanOrEqual(input.length);
+    await session.write(input.subarray(0, length - 1));
+    await session.write(input.subarray(length - 1, length));
+    expect(profile).not.toHaveBeenCalled();
+    await withinRequestBudget(selected, { deadline: Date.now() + 2000 });
+    expect(profile).toHaveBeenCalledWith(true, 'ready', 'timer', '1b,0f');
+    if (length < input.length) await session.write(input.subarray(length));
+    await session.end();
+  } finally { await session.stop(); input.fill(0); }
+});
+(ffmpeg ? test : test.skip)('recognizes delayed tables and an IDR whose optional transport hint is absent', async () => {
+  const input = fixture(false);
+  const tables: Buffer[] = [], media: Buffer[] = [];
+  for (let at = 0; at + 188 <= input.length; at += 188) {
+    const packet = input.subarray(at, at + 188);
+    const pid = ((packet[1] & 31) << 8) | packet[2];
+    if (pid === 0 || pid === 4096) tables.push(packet);
+    else {
+      if (pid === 256 && packet[3] & 32 && packet[4]) packet[5] &= ~0x40;
+      media.push(packet);
+    }
+  }
+  expect(classifyLiveProbeBootstrap(Buffer.concat(media), true)).toBe('pat-missing');
+  expect(classifyLiveProbeBootstrap(tables[0], true)).toBe('pmt-missing');
+  expect(classifyLiveProbeBootstrap(Buffer.concat([...media, ...tables]), true)).toBe('ready');
+  const profile = jest.fn(), packets = jest.fn(async () => {});
+  const session = await createExternalLiveCodec(options('opus'), { packet: packets, probeProfile: profile },
+    new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+  try {
+    await session.write(Buffer.concat([...media, ...tables]));
+    await session.end();
+    expect(profile).toHaveBeenCalledWith(true, 'ready', 'bootstrap', '1b,0f');
+    expect(packets).toHaveBeenCalled();
+  } finally { await session.stop(); input.fill(0); }
+});
+(ffmpeg ? test : test.skip)('retains fast video startup for recognized but unselected LATM audio', async () => {
+  const input = fixture(true);
+  const profile = jest.fn(), packets = jest.fn(async () => {});
+  const session = await createExternalLiveCodec(options(), { packet: packets, probeProfile: profile },
+    new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+  try {
+    await session.write(input);
+    await session.end();
+    expect(profile).toHaveBeenCalledWith(true, 'ready', 'bootstrap', '1b,11');
+    expect(packets).toHaveBeenCalled();
+  } finally { await session.stop(); input.fill(0); }
+});
+(ffmpeg ? test : test.skip).each([false, true])('uses the first declared AAC stream for fast startup (delayed=%s)', async delayed => {
+  const input = execFileSync(ffmpeg!, ['-hide_banner', '-nostdin', '-v', 'error',
+    '-f', 'lavfi', '-i', 'testsrc2=size=32x16:rate=5:duration=0.8',
+    '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono:d=0.8',
+    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=16000:duration=0.8',
+    '-map', '0:v:0', '-map', '1:a:0', '-map', '2:a:0',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-c:a', 'aac', '-f', 'mpegts', 'pipe:1'],
+  { timeout: 5000, maxBuffer: 1024 * 1024 });
+  const withoutFirstAudio: Buffer[] = [], firstAudio: Buffer[] = [], duplicate = Buffer.from(input);
+  for (let at = 0; at + 188 <= input.length; at += 188) {
+    const pid = ((input[at + 1] & 31) << 8) | input[at + 2];
+    (pid === 257 ? firstAudio : withoutFirstAudio).push(input.subarray(at, at + 188));
+    if (pid === 4096 && input[at + 1] & 64) {
+      const section = at + 5 + input[at + 4];
+      const streams = section + 12 + (input.readUInt16BE(section + 10) & 4095);
+      expect(input.readUInt16BE(streams + 11) & 8191).toBe(258);
+      duplicate.writeUInt16BE(0xe101, streams + 11);
+    }
+  }
+  expect(classifyLiveProbeBootstrap(Buffer.concat(withoutFirstAudio), true)).toBe('first-aac-pending');
+  expect(classifyLiveProbeBootstrap(duplicate, true)).toBe('stream-map-unsupported');
+  const profile = jest.fn(), audio: Buffer[] = [];
+  let ready!: () => void;
+  const selected = new Promise<void>(resolve => { ready = resolve; });
+  const session = await createExternalLiveCodec(options('pcma', 8000), {
+    packet: async packet => { if (packet.stream === 2) audio.push(Buffer.from(packet.data)); },
+    probeProfile: (...args) => { profile(...args); ready(); },
+  }, new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+  try {
+    if (delayed) {
+      await session.write(Buffer.concat(withoutFirstAudio));
+      await new Promise(resolve => setTimeout(resolve, 250));
+      expect(profile).not.toHaveBeenCalled();
+      await session.write(Buffer.concat(firstAudio));
+      await withinRequestBudget(selected, { deadline: Date.now() + 1000 });
+    } else await session.write(input);
+    await session.end();
+    expect(profile).toHaveBeenCalledWith(true, 'ready', expect.any(String), '1b,0f,0f');
+    expect(audio.length).toBeGreaterThan(0);
+    expect(Buffer.concat(audio).every(byte => byte === 0xd5)).toBe(true);
+  } finally { await session.stop(); input.fill(0); duplicate.fill(0); }
+});
+(ffmpeg ? test : test.skip).each(['registered-klv', 'ambiguous-private'])('classifies a PMT with %s data and records only stream types', async format => {
+  const input = fixture(false), inventory: LiveProbeInventory = {};
+  for (let at = 0; at + 188 <= input.length; at += 188) {
+    if (((input[at + 1] & 31) << 8 | input[at + 2]) !== 4096 || !(input[at + 1] & 64)) continue;
+    const section = at + 5 + input[at + 4];
+    const size = input.readUInt16BE(section + 1) & 4095, crc = section + 3 + size - 4;
+    const descriptor = format === 'registered-klv' ? Buffer.from([5, 4, 0x4b, 0x4c, 0x56, 0x41]) : Buffer.alloc(0);
+    input.writeUInt16BE(0xb000 | (size + 5 + descriptor.length), section + 1);
+    Buffer.from([0x06, 0xe3, 0x21, 0xf0, descriptor.length]).copy(input, crc);
+    descriptor.copy(input, crc + 5);
+    const checksumAt = crc + 5 + descriptor.length;
+    let checksum = -1;
+    for (const byte of input.subarray(section, checksumAt)) {
+      checksum ^= byte << 24;
+      for (let bit = 0; bit < 8; bit++) checksum = (checksum << 1) ^ (checksum < 0 ? 0x04c11db7 : 0);
+    }
+    input.writeUInt32BE(checksum >>> 0, checksumAt);
+  }
+  expect(classifyLiveProbeBootstrap(input, true, inventory)).toBe(format === 'registered-klv' ? 'ready' : 'stream-map-unsupported');
+  expect(inventory.types).toEqual([0x1b, 0x0f, 0x06]);
+  const profile = jest.fn(), packets = jest.fn(async () => {});
+  const session = await createExternalLiveCodec(options('opus'), { packet: packets, probeProfile: profile },
+    new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+  try {
+    await session.write(input);
+    await session.end();
+    expect(profile).toHaveBeenCalledWith(format === 'registered-klv',
+      format === 'registered-klv' ? 'ready' : 'stream-map-unsupported',
+      format === 'registered-klv' ? 'bootstrap' : 'end', '1b,0f,06');
+    expect(packets).toHaveBeenCalled();
+  } finally { await session.stop(); input.fill(0); }
+});
+(ffmpeg ? test : test.skip).each([0, 4])('plays a paced four-second GOP source starting at picture %d', async first => {
+  const input = execFileSync(ffmpeg!, ['-hide_banner', '-nostdin', '-v', 'error', '-f', 'lavfi',
+    '-i', 'testsrc2=size=32x16:rate=10:duration=6', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0',
+    '-g', '40', '-x264-params', 'scenecut=0:repeat-headers=1:annexb=1',
+    '-mpegts_flags', 'pat_pmt_at_frames', '-muxdelay', '0', '-f', 'mpegts', 'pipe:1'],
+  { timeout: 5000, maxBuffer: 1024 * 1024 });
+  const tables: number[] = [];
+  for (let at = 0; at + 188 <= input.length; at += 188) {
+    if ((input[at + 1] & 31) === 0 && input[at + 2] === 0) tables.push(at);
+  }
+  expect(tables).toHaveLength(60);
+  const profile = jest.fn(), packets = jest.fn(async () => {});
+  const session = await createExternalLiveCodec(options(), { packet: packets, probeProfile: profile },
+    new globalThis.AbortController().signal, { launch: direct, probe: async () => ({ version: 'test' }) });
+  try {
+    for (let i = first; i < tables.length; i++) {
+      if (i !== first) await new Promise(resolve => setTimeout(resolve, 100));
+      const chunk = input.subarray(tables[i], tables[i + 1] ?? input.length);
+      for (let at = 0; at < chunk.length; at += 311) await session.write(chunk.subarray(at, at + 311));
+    }
+    await session.end();
+    expect(profile).toHaveBeenCalledTimes(1);
+    expect(profile).toHaveBeenCalledWith(first === 0, first === 0 ? 'ready' : 'random-access-unconfirmed',
+      first === 0 ? 'bootstrap' : 'timer', '1b');
+    expect(packets).toHaveBeenCalledTimes(first === 0 ? 60 : 20);
+  } finally { await session.stop(); input.fill(0); }
+}, 15000);
 (ffmpeg ? test : test.skip).each(['exhaust', 'cancel'] as const)('bounds incomplete keyframe discovery and closes its child on %s', async action => {
   const input = execFileSync(ffmpeg!, ['-hide_banner', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=16x16:rate=10:duration=7',
     '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-g', '100', '-x264-params', 'scenecut=0:repeat-headers=1:annexb=1',
@@ -172,8 +377,8 @@ test('missing installation produces actionable fixed setup error without exposin
     if (pid === 256 && (input[at + 1] & 64) && pictures++ === 2) { join = table; break; }
   }
   expect(join).toBeGreaterThan(0);
-  const owner = new globalThis.AbortController(), packets = jest.fn(); let child: ReturnType<typeof spawn> | undefined;
-  const session = await createExternalLiveCodec(options(), { packet: packets }, owner.signal,
+  const owner = new globalThis.AbortController(), packets = jest.fn(), profile = jest.fn(); let child: ReturnType<typeof spawn> | undefined;
+  const session = await createExternalLiveCodec(options(), { packet: packets, probeProfile: profile }, owner.signal,
     { launch: (command, args, value) => { child = direct(command, args, value); return child; }, probe: async () => ({ version: 'test' }) });
   try {
     const tail = input.subarray(join, action === 'cancel' ? join + 188 * 3 : input.length);
@@ -185,7 +390,8 @@ test('missing installation produces actionable fixed setup error without exposin
     // must cancel a still-starved discovery without waiting for that budget.
     if (action === 'cancel') owner.abort();
     await withinRequestBudget(session.whenClosed, { deadline: Date.now() + 2000 });
-    expect(child!.exitCode !== null || child!.signalCode !== null).toBe(true);
+    if (action === 'exhaust') expect(profile).toHaveBeenCalledWith(false, 'random-access-unconfirmed', expect.any(String), '1b');
+    if (child) expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
     expect(session.failed).toBe(action === 'exhaust'); expect(packets).not.toHaveBeenCalled();
   } finally { await session.stop(); input.fill(0); }
 }, 10000);

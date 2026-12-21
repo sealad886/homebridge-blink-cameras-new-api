@@ -4,6 +4,10 @@ import { budgetedDelay, checkRequestBudget, withinRequestBudget, isRemoteOperati
 import { isBlinkCommandBusy, requireRemoteId } from './domain-validation';
 import { isBlinkPostRefusal } from './http';
 
+export class NativeStorageMediaDeferred extends Error {
+  constructor(readonly interrupted = false) { super('Native media retrieval deferred for Live View'); }
+}
+
 /** APK 61.0 MediaApi uses the API base; CommandApi uses the REST root. */
 export interface NativeStorageRoute { base: 'api' | 'root'; path: string; }
 export interface NativeStorageRequestOptions extends RequestOptions { maxBytes: number; retry: false; }
@@ -37,6 +41,7 @@ export type NativeStorageFailure = 'command-failed' | 'invalid-result' | 'invali
 export type NativeStorageTerminal<T> = { status: 'ready'; value: T } |
   { status: 'failed'; reason: NativeStorageFailure; remoteStatus?: number; httpStatus?: number; busy?: true };
 export type NativeStorageResult<T> = NativeStorageTerminal<T> |
+  { status: 'media-deferred'; interrupted: boolean } |
   { status: 'abandoned' } |
   { status: 'unresolved'; reason: string; operation?: NativeStorageOperation;
     /** This invocation failed to persist its new intent before invoking the provider. */
@@ -206,8 +211,8 @@ export class NativeStorageOwner {
     finally { if (generation === this.generation) this.running = false; }
   }
 
-  readCatalog(context: NativeStorageContext, options: RequestOptions = {}): Promise<NativeStorageResult<NativeStorageCatalog>> {
-    return this.execute(context, 'catalog', undefined, options) as Promise<NativeStorageResult<NativeStorageCatalog>>;
+  readCatalog(context: NativeStorageContext, options: RequestOptions = {}): Promise<Exclude<NativeStorageResult<NativeStorageCatalog>, { status: 'media-deferred' }>> {
+    return this.execute(context, 'catalog', undefined, options) as ReturnType<NativeStorageOwner['readCatalog']>;
   }
 
   downloadClip(context: NativeStorageContext, clip: NativeStorageClipRequest,
@@ -282,6 +287,10 @@ export class NativeStorageOwner {
       }, request, context.operationId, context), request);
     } catch (error) {
       if (generation !== this.generation) return { status: 'abandoned' };
+      if (error instanceof NativeStorageMediaDeferred && this.state.operation?.operationId === context.operationId
+        && this.state.operation.kind === 'clip' && this.state.operation.phase === 'prepared') {
+        return { status: 'media-deferred', interrupted: error.interrupted };
+      }
       const pending = this.terminalWrite;
       if (pending?.operationId === context.operationId) {
         // Timeout or caller cancellation can win while the terminal save is queued.

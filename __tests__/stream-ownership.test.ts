@@ -103,6 +103,48 @@ describe('generation-owned streaming', () => {
   beforeEach(() => { jest.clearAllMocks(); mockDelayBind = false; mockBinds.length = 0; });
   afterEach(() => { jest.useRealTimers(); });
 
+  it.each(['confirmed', 'unresolved', 'cancelled'] as const)('allows one fresh silent IMMIS allocation only after %s cleanup', async outcome => {
+    const f = fixture();
+    f.api.startCameraLiveview.mockResolvedValueOnce({ server: immis, command_id: 101 })
+      .mockResolvedValueOnce({ server: immis, command_id: 102 });
+    let proof!: () => void;
+    f.api.completeCommand.mockImplementationOnce(async (_network, _command, options) => {
+      await new Promise<void>(resolve => { proof = resolve; });
+      if (outcome !== 'unresolved') options.onRetired();
+      return outcome === 'unresolved' ? null : undefined;
+    });
+    try {
+      await f.prepare(); await f.start();
+      f.transports[0].transport.emit('firstMediaSilence');
+      await flush();
+      expect(f.transports[0].transport.retire).toHaveBeenCalled();
+      expect(f.api.completeCommand).toHaveBeenCalledWith(1, 101, expect.objectContaining({ transportClosed: true }));
+      expect(f.api.startCameraLiveview).toHaveBeenCalledTimes(1);
+      if (outcome === 'cancelled') {
+        await f.stop();
+        expect(f.transports[0].transport.retire).toHaveBeenCalledTimes(1);
+        expect(f.api.completeCommand).toHaveBeenCalledTimes(1);
+      }
+      proof();
+      await flush();
+      expect(f.api.startCameraLiveview).toHaveBeenCalledTimes(outcome === 'confirmed' ? 2 : 1);
+      if (outcome === 'confirmed') {
+        expect(f.api.startCameraLiveview).toHaveBeenLastCalledWith(1, 2, undefined, undefined,
+          expect.objectContaining({ retryConflicts: false, deadline: expect.any(Number) }));
+        expect(f.transports).toHaveLength(2);
+        expect(f.transports[1].transport.listenerCount('firstMediaSilence')).toBe(0);
+      }
+    } finally { proof?.(); await f.cleanup(); }
+  });
+
+  it('skips the silence retry watchdog without a command ID', async () => {
+    const f = fixture();
+    try {
+      await f.prepare(); await f.start();
+      expect(f.transports[0].transport.listenerCount('firstMediaSilence')).toBe(0);
+    } finally { await f.cleanup(); }
+  });
+
   it('starts six distinct synthetic live viewers under inventory-derived admission', async () => {
     const inventory = projectSettingsInventory({ account: { account_id: 1 },
       networks: [{ id: 1, name: 'System', armed: true }], sync_modules: [{ id: 9, network_id: 1, status: 'online' }],
@@ -201,7 +243,7 @@ describe('generation-owned streaming', () => {
       proxy.close();
       await stopping; await flush();
       expect(f.api.completeCommand.mock.calls).toEqual([[1, 7, {
-        deadline: expect.any(Number), ...(received ? { immisTerminationResponse: true } : {}),
+        deadline: expect.any(Number), transportClosed: true, ...(received ? { immisTerminationResponse: true } : {}),
       }]]);
     } finally { await f.cleanup(); }
   });
@@ -221,12 +263,26 @@ describe('generation-owned streaming', () => {
 
   it('bounds repeated failed START requests without replaying liveview POSTs', async () => {
     const f = fixture(); f.api.startCameraLiveview.mockRejectedValue(new Error('provider refusal'));
-    const clock = jest.spyOn(Date, 'now').mockReturnValue(100000);
+    fakeTime();
     try {
-      for (let i = 0; i < 6; i++) { await f.prepare(); expect(await f.start()).toBeInstanceOf(Error); await f.stop(); }
+      await f.prepare(); expect(await f.start()).toBeInstanceOf(Error); await f.stop();
+      await f.prepare(); const retry = f.begin();
+      await jest.advanceTimersByTimeAsync(1999);
+      expect(retry).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(retry).toHaveBeenCalledWith(expect.any(Error));
+      await f.prepare(); const cancelled = f.begin(); await f.stop();
+      expect(cancelled).toHaveBeenCalledWith(expect.any(Error));
+      await jest.advanceTimersByTimeAsync(27000);
+      await f.prepare(); const last = f.begin();
+      await jest.advanceTimersByTimeAsync(999);
       expect(f.api.startCameraLiveview).toHaveBeenCalledTimes(1);
-      clock.mockReturnValue(130000); await f.prepare(); expect(await f.start()).toBeInstanceOf(Error); expect(f.api.startCameraLiveview).toHaveBeenCalledTimes(2);
-    } finally { clock.mockRestore(); await f.cleanup(); }
+      expect(createOwnedMediaSession).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(f.api.startCameraLiveview).toHaveBeenCalledTimes(2);
+      expect(last).toHaveBeenCalledTimes(1);
+      expect(cancelled).toHaveBeenCalledTimes(1);
+    } finally { await f.cleanup(); }
   });
 
   it('waits for prior remote retirement before allocating replacement media', async () => {
@@ -269,18 +325,20 @@ describe('generation-owned streaming', () => {
 
   it('bounds retries after asynchronous owned media failure', async () => {
     const f = fixture();
+    fakeTime();
     try {
       await f.prepare(); const callback = f.begin(); await flush(); f.natives[0].fail(); await flush(); await f.stop();
-      await f.prepare(); expect(await f.start()).toBeInstanceOf(Error); await f.stop();
+      await f.prepare(); const retry = f.start(); await jest.advanceTimersByTimeAsync(2000); expect(await retry).toBeInstanceOf(Error); await f.stop();
       expect(callback).toHaveBeenCalledTimes(1); expect(f.api.startCameraLiveview).toHaveBeenCalledTimes(1);
     } finally { await f.cleanup(); }
   });
 
   it('bounds factory startup failures before any provider allocation', async () => {
     const f = fixture(); jest.mocked(createOwnedMediaSession).mockRejectedValueOnce(new Error('native startup failed'));
+    fakeTime();
     try {
       await f.prepare(); expect(await f.start()).toBeInstanceOf(Error); await f.stop();
-      await f.prepare(); expect(await f.start()).toBeInstanceOf(Error); await f.stop();
+      await f.prepare(); const retry = f.start(); await jest.advanceTimersByTimeAsync(2000); expect(await retry).toBeInstanceOf(Error); await f.stop();
       expect(createOwnedMediaSession).toHaveBeenCalledTimes(1); expect(f.api.startCameraLiveview).not.toHaveBeenCalled();
     } finally { await f.cleanup(); }
   });
@@ -398,6 +456,43 @@ describe('generation-owned streaming', () => {
       finish(late.session); await flush(); expect(late.session.stop).toHaveBeenCalled(); expect(f.api.startCameraLiveview).not.toHaveBeenCalled();
       await expect(f.prepare()).rejects.toThrow('already owned'); late.close(); await flush(); await f.prepare(); expect(callback).toHaveBeenCalledTimes(1);
     } finally { finish?.(late.session); await f.cleanup(); }
+  });
+
+  it('joins STOP reentered from the HAP START cancellation callback', async () => {
+    const f = fixture();
+    let finish!: (value: { server: string }) => void;
+    f.api.startCameraLiveview.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    try {
+      await f.prepare();
+      let nested: Promise<void> | undefined;
+      f.source.handleStreamRequest(f.selected(), error => { if (error) nested = f.stop(); });
+      await flush();
+      await f.stop();
+      expect(nested).toBeDefined();
+      await nested;
+      expect(f.natives[0].session.stop).toHaveBeenCalledTimes(1);
+    } finally { finish?.({ server: immis }); await f.cleanup(); }
+  });
+
+  it('acknowledges unknown STOPs silently and joins a single active retirement', async () => {
+    const f = fixture();
+    try {
+      await f.prepare(); await f.start();
+      f.state.closeMedia = false;
+      f.log.mockClear();
+      await Promise.all(Array.from({ length: 242 }, (_, i) => f.stop(String(i))));
+      expect(f.log).not.toHaveBeenCalled();
+      expect(f.natives[0].session.stop).not.toHaveBeenCalled();
+      const stopped = jest.fn();
+      const stopping = Promise.all([f.stop().then(stopped), f.stop().then(stopped)]);
+      await flush();
+      expect(stopped).not.toHaveBeenCalled();
+      expect(f.natives[0].session.stop).toHaveBeenCalledTimes(1);
+      f.natives[0].close();
+      await stopping;
+      expect(stopped).toHaveBeenCalledTimes(2);
+      expect(f.log).toHaveBeenCalledTimes(1);
+    } finally { await f.cleanup(); }
   });
 
   it('STOP during PREPARE owns and releases late port allocations', async () => {

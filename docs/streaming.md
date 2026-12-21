@@ -109,6 +109,18 @@ trust anchors apply only to these media transports. No setting bypasses TLS.
 Provider endpoint completeness and physical playback remain operator acceptance;
 synthetic protocol tests do not prove every live camera is supported.
 
+Live View can use a shorter FFmpeg probe when the incoming MPEG-TS prefix
+provides the required video and audio information. When the prefix is
+insufficient, the standard probe still applies. If an authenticated IMMIS
+session remains silent, Live View can request one replacement within its
+startup deadline after retirement of the previous Blink command is confirmed.
+
+After a startup failure, the camera can enter a 30-second cooldown. During
+that period a new START waits up to two seconds within its startup deadline
+before checking again. If the cooldown remains active, the plugin declines
+the start without contacting Blink or launching FFmpeg. Closing the viewer
+cancels the wait. Each viewer retains its own negotiated ports and keys.
+
 Queues, input/output byte ceilings, bounded backpressure, independent STOP and
 bounded cleanup remain enforced. A retiring generation keeps its ports reserved
 until actual worker/socket closure. Command polling starts immediately and follows
@@ -152,10 +164,11 @@ output still cause preparation to fail. Live View drains FFmpeg diagnostics
 throughout the session and stops parsing source details after measuring cadence.
 
 When Live View and recording retrieval are waiting for Blink commands, Live View
-goes ahead of queued recording lookups and downloads. A request already sent to
-Blink can finish. The plugin keeps the live session's reservation current while
-the viewer is open, then lets recording retrieval resume subject to its queue
-and retry limits.
+goes ahead of queued recording lookups and downloads. An active clip preparation
+command can finish. A media download can yield to Live View and restart from
+the beginning using the same prepared clip. The plugin keeps the live session's reservation
+current while the viewer is open. Recording retrieval then resumes subject to
+its queue and retry limits.
 
 ### Input and output quality
 
