@@ -18,11 +18,11 @@ const flush = async () => { for (let i = 0; i < 24; i++) await Promise.resolve()
 const reply = Buffer.from('RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n');
 function harness(url = target, consume: RtspConsumer = { write: async () => {}, close: async () => {} },
   lookup = jest.fn(async () => [{ address: '8.8.8.8', family: 4 }] as Array<{ address: string; family: number }>)) {
-  const sockets: Socket[] = []; const attempts: ConnectionOptions[] = []; const errors: Error[] = [];
-  const broker = new OwnedRtspBroker(url, consume, { lookup, error: error => errors.push(error), connect: options => {
+  const sockets: Socket[] = []; const attempts: ConnectionOptions[] = []; const errors: Error[] = []; const reasons: string[] = [];
+  const broker = new OwnedRtspBroker(url, consume, { lookup, error: (error, reason) => { errors.push(error); reasons.push(reason); }, connect: options => {
     attempts.push(options); const socket = new Socket(); socket.remoteAddress = options.host!; sockets.push(socket); return socket;
   } });
-  return { broker, sockets, attempts, errors, lookup };
+  return { broker, sockets, attempts, errors, reasons, lookup };
 }
 async function playing(h: ReturnType<typeof harness>): Promise<void> {
   const ready = h.broker.start(); await flush(); h.sockets.at(-1)!.emit('secureConnect'); h.sockets.at(-1)!.emit('data', reply); await ready;
@@ -57,6 +57,7 @@ test('rejects mixed DNS before any numeric socket attempt', async () => {
   const h = harness(target, undefined, jest.fn(async () => [{ address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 }]));
   await expect(h.broker.start()).rejects.toThrow('RTSP transport refused'); await h.broker.whenClosed;
   expect(h.attempts).toEqual([]);
+  expect(h.reasons).toEqual(['destination']);
 });
 
 test('alternate numeric candidate waits for confirmed close and uses same TLS identity', async () => {
@@ -106,6 +107,7 @@ test.each([
   h.sockets[0].emit('data', Buffer.from(response)); h.sockets[0].emit('close');
   await expect(ready).rejects.toThrow('RTSP transport refused'); await h.broker.whenClosed;
   expect(h.errors.map(error => error.message)).toEqual(['RTSP transport refused']); expect(h.attempts).toHaveLength(1);
+  expect(h.reasons).toEqual([response.includes(' 401 ') ? 'authentication' : 'control-response']);
 });
 
 test('async consumer pressure pauses input, drains in order, and STOP waits for actual consumer retirement', async () => {

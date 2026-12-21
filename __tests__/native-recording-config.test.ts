@@ -24,7 +24,8 @@ describe('native recording configuration', () => {
   it('requires a nonempty ordinary acquisition window before job expiry', () => {
     expect(() => resolveNativeRecordingConfig({ initialDelaySeconds: 1, maxJobAgeSeconds: 1 })).toThrow(/maxJobAgeSeconds/);
     expect(resolveNativeRecordingConfig({ initialDelaySeconds: 1, maxJobAgeSeconds: 2 }).maxJobAgeMs).toBe(2000);
-    expect(resolveNativeRecordingConfig({ initialDelaySeconds: 0, maxJobAgeSeconds: 1 }).initialDelayMs).toBe(0);
+    expect(resolveNativeRecordingConfig({ initialDelaySeconds: 0, maxJobAgeSeconds: 1 }).initialDelayMs).toBe(500);
+    expect(resolveNativeRecordingConfig({ initialDelaySeconds: 0 }).initialDelayMs).toBe(60_000);
   });
   it('defaults motion exposure on and HSV off, with independent per-device OR demand', () => {
     expect(nativeRecordingDevicePolicy(undefined, { id: 1 })).toEqual({ exposeMotionDetected: true, homeKitSecureVideo: false });

@@ -177,9 +177,16 @@ interface CommandRequestOptions extends RequestOptions {
   mutationAcknowledged: boolean;
   beforeDispatch(): void;
 }
+interface PendingCommand {
+  kind: CommandAdmission['kind'];
+  run(): Promise<void>;
+  reject(error: unknown): void;
+}
 
 export class BlinkApi {
   private stateCommandTail: Promise<void> = Promise.resolve();
+  private readonly pendingCommands: PendingCommand[] = [];
+  private commandRunning?: PendingCommand;
   private hasSentStateCommand = false;
   private readonly auth: BlinkAuth;
   private readonly http: BlinkHttp;
@@ -191,6 +198,7 @@ export class BlinkApi {
   private readonly nativeStorageFences = new Map<string, NativeStorageFence>();
   private activeNativeAdmission?: { operationId: string; scope: NativeStorageScope; canPost: boolean; expiresAt: number };
   private liveViewOwner?: BlinkLiveViewOwnership;
+  private liveViewLifetime?: { stop(): void };
   private stateCommandOwner?: BlinkStateCommandOwnership;
   private liveViewRevision = 0;
   private stateCommandRevision = 0;
@@ -235,19 +243,30 @@ export class BlinkApi {
   ): Promise<T> {
     this.expireOperationOwners();
     const live = this.liveViewOwner;
-    const ownerExpiresAt = (admission.kind === 'retire' || admission.kind === 'update') && live
+    const expectedOwner = (admission.kind === 'retire' || admission.kind === 'update') && live
       && live.networkId === admission.networkId && live.commandId === admission.commandId
-      ? live.expiresAt ?? Date.now() : undefined;
+      ? live : undefined;
+    const ownerDeadline = () => {
+      if (!expectedOwner) return undefined;
+      const current = this.liveViewOwner;
+      if (current?.reservationId !== expectedOwner.reservationId) {
+        if ((expectedOwner.expiresAt ?? 0) <= Date.now()) throw new OperationTimeoutError();
+        throw new BlinkOperationNotStartedError('ownership-unavailable');
+      }
+      return current.expiresAt ?? Date.now();
+    };
     const generation = this.writerGeneration;
     this.queuedStateCommands++;
     let started = false;
     let queueTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
-    const command = this.stateCommandTail.then(async () => {
+    const execute = async (): Promise<T> => {
       const checkQueued = () => {
         if (generation !== this.writerGeneration) throw new BlinkOperationNotStartedError('ownership-unavailable');
         options.signal?.throwIfAborted();
+        admission.retrySignal?.throwIfAborted();
         if (options.queueDeadline !== undefined && options.queueDeadline <= Date.now()) throw new OperationTimeoutError();
-        if (ownerExpiresAt !== undefined && ownerExpiresAt <= Date.now()) throw new OperationTimeoutError();
+        const deadline = ownerDeadline();
+        if (deadline !== undefined && deadline <= Date.now()) throw new OperationTimeoutError();
       };
       checkQueued();
       this.assertCommandAdmission(admission);
@@ -268,7 +287,7 @@ export class BlinkApi {
         accountAuthority?.();
       };
       const execution: CommandRequestOptions = { ...options, generation, mutationAcknowledged: false, deadline: Math.min(options.deadline ?? Infinity,
-        ownerExpiresAt ?? Infinity, Date.now() + (admission.kind === 'storage' ? 120_000 : 60_000)),
+        ownerDeadline() ?? Infinity, Date.now() + (admission.kind === 'storage' ? 120_000 : 60_000)),
       beforeDispatch: () => { checkRequestBudget(execution); checkAuthority(); } };
       const checkCompletion = () => {
         try { execution.beforeDispatch(); }
@@ -325,17 +344,59 @@ export class BlinkApi {
           execution.mutationAcknowledged = false;
         }
       }
+    };
+    let entry!: PendingCommand;
+    const command = new Promise<T>((resolve, reject) => {
+      entry = { kind: admission.kind, run: () => execute().then(resolve, reject), reject };
+      this.pendingCommands.push(entry);
     });
     const settled = () => { if (generation === this.writerGeneration) this.queuedStateCommands--; };
-    this.stateCommandTail = command.then(settled, settled);
-    if (options.queueDeadline === undefined) return command;
+    this.stateCommandTail = Promise.all([this.stateCommandTail, command.then(settled, settled)]).then(() => undefined);
+    void Promise.resolve().then(() => this.runNextCommand());
+    if (options.queueDeadline === undefined && !admission.retrySignal && !options.signal) return command;
     return new Promise<T>((resolve, reject) => {
-      queueTimer = globalThis.setTimeout(() => {
-        if (!started) reject(new OperationTimeoutError());
-      }, Math.max(0, options.queueDeadline! - Date.now()));
+      const cancel = (error: unknown) => {
+        if (started) return;
+        const index = this.pendingCommands.indexOf(entry);
+        if (index >= 0) {
+          this.pendingCommands.splice(index, 1);
+          entry.reject(error);
+        } else reject(error);
+      };
+      const callerCancelled = () => cancel(options.signal?.reason);
+      const viewerCancelled = () => {
+        cancel(admission.retrySignal?.reason);
+      };
+      options.signal?.addEventListener('abort', callerCancelled, { once: true });
+      admission.retrySignal?.addEventListener('abort', viewerCancelled, { once: true });
+      if (options.signal?.aborted) callerCancelled();
+      if (admission.retrySignal?.aborted) viewerCancelled();
+      if (options.queueDeadline !== undefined) {
+        queueTimer = globalThis.setTimeout(() => {
+          cancel(new OperationTimeoutError());
+        }, Math.max(0, options.queueDeadline - Date.now()));
+      }
       command.then(resolve, reject).finally(() => {
         if (queueTimer) globalThis.clearTimeout(queueTimer);
+        options.signal?.removeEventListener('abort', callerCancelled);
+        admission.retrySignal?.removeEventListener('abort', viewerCancelled);
       });
+    });
+  }
+
+  private runNextCommand(): void {
+    if (this.commandRunning) return;
+    // Preserve foreground FIFO order while skipping waiting storage for a live request.
+    const index = this.pendingCommands.some(entry => entry.kind === 'liveview')
+      ? this.pendingCommands.findIndex(entry => entry.kind !== 'storage') : 0;
+    const next = this.pendingCommands.splice(index, 1)[0];
+    if (!next) return;
+    this.commandRunning = next;
+    void Promise.resolve().then(next.run).finally(() => {
+      if (this.commandRunning === next) {
+        this.commandRunning = undefined;
+        this.runNextCommand();
+      }
     });
   }
 
@@ -364,6 +425,10 @@ export class BlinkApi {
       }
       changed = true;
     };
+    if (this.liveViewOwner && !isRemoteOperationLeaseActive(this.liveViewOwner.expiresAt) && this.liveViewLifetime) {
+      this.liveViewOwner.expiresAt = Date.now() + REMOTE_OPERATION_LEASE_MS;
+      changed = true;
+    }
     if (this.liveViewOwner && !isRemoteOperationLeaseActive(this.liveViewOwner.expiresAt)) {
       abandon(this.liveViewOwner, this.liveViewOwner.reservationId, 'liveview');
       this.liveViewOwner = undefined;
@@ -516,8 +581,12 @@ export class BlinkApi {
     this.saveRemoteOperationState = options.saveState;
     const writer: RemoteOperationWriter = { scope, released: false };
     this.remoteOperationWriter = writer;
+    this.liveViewLifetime?.stop();
+    this.liveViewLifetime = undefined;
     this.writerGeneration++;
+    for (const entry of this.pendingCommands.splice(0)) entry.reject(new BlinkOperationNotStartedError('ownership-unavailable'));
     this.stateCommandTail = Promise.resolve();
+    this.commandRunning = undefined;
     this.queuedStateCommands = 0;
     this.stateCommandRunning = undefined;
     this.activeNativeAdmission = undefined;
@@ -526,6 +595,8 @@ export class BlinkApi {
     return (request: RequestOptions = {}) => {
       if (this.remoteOperationWriter !== writer) return Promise.resolve();
       if (!writer.releasing) writer.releasing = (async () => {
+        this.liveViewLifetime?.stop();
+        this.liveViewLifetime = undefined;
         try {
           const budget = { ...request, deadline: Math.min(request.deadline ?? Infinity, Date.now() + REMOTE_OPERATION_LEASE_MS) };
           await withinRequestBudget(Promise.all([this.stateCommandTail, this.stateCommandReconciliation]), budget);
@@ -622,10 +693,41 @@ export class BlinkApi {
     if (owner && this.remoteOperationWriter?.scope && owner.accountId !== this.remoteOperationWriter.scope.accountId) {
       throw new BlinkOperationNotStartedError('ownership-unavailable');
     }
+    if (owner?.phase !== 'active' || owner.reservationId !== this.liveViewOwner?.reservationId) {
+      this.liveViewLifetime?.stop();
+      this.liveViewLifetime = undefined;
+    }
     this.liveViewOwner = owner ? { ...owner } : undefined;
     const revision = ++this.liveViewRevision;
     await this.writeRemoteOperationState(this.remoteOperationSnapshot());
     return generation === this.writerGeneration && revision === this.liveViewRevision;
+  }
+
+  private trackLiveViewLifetime(reservationId: string, signal: globalThis.AbortSignal): void {
+    const writer = this.remoteOperationWriter;
+    if (writer?.releasing || writer?.released) return;
+    const refresh = () => {
+      const owner = this.liveViewOwner;
+      if (this.remoteOperationWriter !== writer || writer?.releasing || writer?.released
+        || owner?.reservationId !== reservationId || owner.phase !== 'active') return;
+      owner.expiresAt = Date.now() + REMOTE_OPERATION_LEASE_MS;
+      void this.writeRemoteOperationState(this.remoteOperationSnapshot());
+    };
+    const stop = () => {
+      globalThis.clearInterval(timer);
+      signal.removeEventListener('abort', ended);
+    };
+    const ended = () => {
+      stop();
+      this.liveViewLifetime = undefined;
+      // The feed's retirement callback may run after the local viewer ends.
+      refresh();
+    };
+    const timer = globalThis.setInterval(refresh, REMOTE_OPERATION_LEASE_MS / 2);
+    timer.unref?.();
+    this.liveViewLifetime = { stop };
+    signal.addEventListener('abort', ended, { once: true });
+    if (signal.aborted) ended();
   }
 
   private validateStateCommandOwner(owner: BlinkStateCommandOwnership): void {
@@ -1898,7 +2000,11 @@ export class BlinkApi {
         acknowledged = execution.mutationAcknowledged = true;
         commandId = requireRemoteId(response.command_id ?? response.id);
         current();
-        await this.persistLiveViewOwner({ ...owner, phase: 'active', commandId }, owner.reservationId, generation);
+        const active = { ...owner, phase: 'active' as const, commandId,
+          ...(viewerSignal ? { expiresAt: Date.now() + REMOTE_OPERATION_LEASE_MS } : {}) };
+        if (await this.persistLiveViewOwner(active, owner.reservationId, generation) && viewerSignal) {
+          this.trackLiveViewLifetime(owner.reservationId, viewerSignal);
+        }
         return response;
       } catch (error) {
         const noSend = error instanceof Error && (error as Error & { dispatched?: boolean }).dispatched === false;

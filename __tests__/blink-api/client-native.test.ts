@@ -1526,6 +1526,104 @@ describe('owned native storage SDK', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('lets active storage finish, then admits live view before waiting storage', async () => {
+    const f = fixture();
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const holding = new Promise<void>(resolve => { release = resolve; });
+    const active = f.api.withNativeStorageAdmission('active', async () => {
+      entered();
+      await holding;
+    }, {}, scope);
+    await started;
+    const work = jest.fn(async () => undefined);
+    const waiting = expect(f.api.withNativeStorageAdmission('waiting', work, {}, scope))
+      .rejects.toMatchObject({ reason: 'liveview-pending', dispatched: false });
+    (fetch as jest.Mock).mockResolvedValueOnce(json({ command_id: 707 }));
+    const view = f.api.startCameraLiveview(20, 40);
+    expect(fetch).not.toHaveBeenCalled();
+    release();
+    await active;
+    await expect(view).resolves.toMatchObject({ command_id: 707 });
+    await waiting;
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('keeps storage excluded through the live viewer lifetime without new Blink requests', async () => {
+    jest.useFakeTimers();
+    const f = fixture(), viewer = new globalThis.AbortController();
+    (fetch as jest.Mock).mockResolvedValueOnce(json({ command_id: 707 }));
+    await f.api.startCameraLiveview(20, 40, undefined, undefined, { viewerSignal: viewer.signal });
+    await jest.advanceTimersByTimeAsync(180_000);
+    expect(f.savedLive.at(-1)).toMatchObject({ phase: 'active', commandId: 707 });
+    await expect(f.api.withNativeStorageAdmission('next', async () => undefined, {}, scope))
+      .rejects.toMatchObject({ reason: 'liveview-pending', dispatched: false });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    viewer.abort();
+    expect(f.api.getRemoteOperationState().liveView).toBeDefined();
+    await jest.advanceTimersByTimeAsync(120_001);
+    expect(f.api.getRemoteOperationState().liveView).toBeUndefined();
+    expect(f.api.getRemoteOperationState().abandoned).toEqual([
+      expect.objectContaining({ kind: 'liveview', commandId: 707, reason: 'lease-expired' }),
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('settles a cancelled queued viewer before active storage finishes without sending a live request', async () => {
+    const f = fixture(), viewer = new globalThis.AbortController();
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const holding = new Promise<void>(resolve => { release = resolve; });
+    const active = f.api.withNativeStorageAdmission('active', async () => {
+      entered();
+      await holding;
+    }, {}, scope);
+    await started;
+    const view = f.api.startCameraLiveview(20, 40, undefined, undefined, { viewerSignal: viewer.signal });
+    viewer.abort();
+    await expect(view).rejects.toMatchObject({ name: 'AbortError' });
+    release();
+    await active;
+    await f.api.withNativeStorageAdmission('next', async () => undefined, {}, scope);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('clears a long-lived view on proven retirement and stops renewing its journal entry', async () => {
+    jest.useFakeTimers();
+    const f = fixture(), viewer = new globalThis.AbortController();
+    (fetch as jest.Mock).mockResolvedValueOnce(json({ command_id: 707 }));
+    await f.api.startCameraLiveview(20, 40, undefined, undefined, { viewerSignal: viewer.signal });
+    await jest.advanceTimersByTimeAsync(180_000);
+    viewer.abort();
+    (fetch as jest.Mock).mockResolvedValueOnce(json({}, 404));
+    const retired = expect(f.api.completeCommand(20, 707, { immisTerminationResponse: true })).resolves.toBe('already-retired');
+    await jest.advanceTimersByTimeAsync(300);
+    await retired;
+    expect(f.api.getRemoteOperationState().liveView).toBeUndefined();
+    const writes = f.savedRemote.length;
+    await jest.advanceTimersByTimeAsync(120_001);
+    const next = expect(f.api.withNativeStorageAdmission('next', async () => 'admitted', {}, scope)).resolves.toBe('admitted');
+    await jest.advanceTimersByTimeAsync(300);
+    await next;
+    expect(f.savedRemote).toHaveLength(writes);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops renewing live ownership when its journal writer is released', async () => {
+    jest.useFakeTimers();
+    const f = fixture(), viewer = new globalThis.AbortController();
+    (fetch as jest.Mock).mockResolvedValueOnce(json({ command_id: 707 }));
+    await f.api.startCameraLiveview(20, 40, undefined, undefined, { viewerSignal: viewer.signal });
+    await f.release();
+    const writes = f.savedRemote.length;
+    await jest.advanceTimersByTimeAsync(180_000);
+    viewer.abort();
+    expect(f.savedRemote).toHaveLength(writes);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the shared queue when a storage callback exceeds its finite execution budget', async () => {
     jest.useFakeTimers();
     const f = fixture();

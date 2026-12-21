@@ -317,6 +317,24 @@ export class NativeRecordingCoordinator {
       this.schedule();
       return;
     }
+    const candidate = this.queue[readyIndex];
+    // Keep the first alert's maturity as the fixed batch anchor on every wake.
+    // Busy cameras cannot extend this hold by continuing to send alerts.
+    const holdUntil = Math.min(candidate.observation.occurredAt + this.initialDelayMs + Math.min(this.retryIntervalMs, 3000),
+      this.deadline(candidate) - 1);
+    if (this.initialDelayMs && holdUntil > Date.now()) {
+      const nextMaturity = this.queue.reduce((max, other) => {
+        if (!this.canCoalesce(candidate, other)) return max;
+        const readyAt = this.eligibleAt(other);
+        return readyAt <= holdUntil ? Math.max(max, readyAt) : max;
+      }, candidate.eligibleAt);
+      if (nextMaturity > Date.now()) {
+        candidate.eligibleAt = nextMaturity;
+        await this.persist();
+        this.schedule();
+        return;
+      }
+    }
     // Select the first ready job, keeping an active or uncertain owner at index
     // zero. A camera waiting for a local retry cannot hold other ready cameras.
     const [job] = this.queue.splice(readyIndex, 1);
@@ -334,10 +352,7 @@ export class NativeRecordingCoordinator {
     if (!job.attempts && job.scanStartedAt === undefined && job.latestAlertAt === undefined) {
       for (let i = this.queue.length - 1; i > 0; --i) {
         const other = this.queue[i];
-        if (!other.attempts && other.scanStartedAt === undefined && other.latestAlertAt === undefined && other.eligibleAt <= Date.now()
-          && other.observation.cameraId === job.observation.cameraId && other.observation.moduleId === job.observation.moduleId
-          && other.cameraGeneration === job.cameraGeneration
-          && (this.options.canCoalesce?.(job.observation, other.observation) ?? true)) {
+        if (this.eligibleAt(other) <= Date.now() && this.canCoalesce(job, other)) {
           // The shared scan still owes the later alert its original availability window.
           job.deadline = Math.max(this.deadline(job), this.deadline(other));
           job.latestAlertAt = Math.max(job.latestAlertAt ?? job.observation.occurredAt, other.latestAlertAt ?? other.observation.occurredAt);
@@ -419,7 +434,9 @@ export class NativeRecordingCoordinator {
       this.queue.push(job);
     } else if (result.status === 'missing' && job.attempts <= this.maxRetries) {
       this.queue.shift();
-      job.eligibleAt = Date.now() + this.retryIntervalMs;
+      const multiplier = 2 ** Math.min(job.attempts - 1, 4);
+      const retryDelay = Math.max(this.retryIntervalMs, Math.min(300_000, this.retryIntervalMs * multiplier));
+      job.eligibleAt = Date.now() + retryDelay;
       this.queue.push(job);
     } else {
       this.queue.shift();
@@ -430,6 +447,14 @@ export class NativeRecordingCoordinator {
     for (const completion of finished) {
       this.options.onJobFinished(completion);
     }
+  }
+
+  private canCoalesce(job: NativeRecordingJob, other: NativeRecordingJob): boolean {
+    return job !== other && !job.attempts && job.scanStartedAt === undefined && job.latestAlertAt === undefined
+      && !other.attempts && other.scanStartedAt === undefined && other.latestAlertAt === undefined
+      && other.observation.cameraId === job.observation.cameraId && other.observation.moduleId === job.observation.moduleId
+      && other.cameraGeneration === job.cameraGeneration
+      && (this.options.canCoalesce?.(job.observation, other.observation) ?? true);
   }
 
   private async persist(retry = false): Promise<void> {

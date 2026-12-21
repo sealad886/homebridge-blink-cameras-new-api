@@ -8,7 +8,7 @@ import { testResponse } from './helpers/response';
 const request = { width: 640, height: 360 } as SnapshotRequest;
 const image = Buffer.from('PRIVATE_IMAGE_BYTES');
 
-function fixture(config: BlinkCameraStreamingConfigInput = {}, available = () => true) {
+function fixture(config: BlinkCameraStreamingConfigInput = {}, available = () => true, offline?: () => boolean) {
   const api = {
     requestCameraThumbnail: jest.fn().mockResolvedValue({ captureOutcome: 'completed',
       thumbnail: 'https://rest-e006.immedia-semi.com/private?token=PRIVATE_MEDIA_TOKEN' }),
@@ -16,7 +16,7 @@ function fixture(config: BlinkCameraStreamingConfigInput = {}, available = () =>
   };
   const log = jest.fn();
   const source = new BlinkCameraSource(api as unknown as BlinkApi, createHap() as unknown as HAP,
-    100, 200, 'camera', 'PRIVATE_SERIAL', () => undefined, available, log, config, log);
+    100, 200, 'camera', 'PRIVATE_SERIAL', () => undefined, available, log, config, log, undefined, undefined, undefined, offline);
   return { source, api, log };
 }
 
@@ -30,14 +30,15 @@ describe('camera delegate callbacks', () => {
   afterEach(() => { globalThis.fetch = originalFetch; });
 
   it('refuses all media requests before vendor access when media availability is false', async () => {
-    const { source, api } = fixture({}, () => false);
+    const { source, api, log } = fixture({}, () => false);
     const snapshot = jest.fn();
     await source.handleSnapshotRequest(request, snapshot);
     expect(snapshot).toHaveBeenCalledWith(expect.any(Error));
     await expect(source.refreshSnapshotCache()).rejects.toThrow();
     const prepare = jest.fn();
     source.prepareStream({ sessionID: 'no-media' } as PrepareStreamRequest, prepare);
-    expect(prepare).toHaveBeenCalledWith(expect.any(Error));
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('Camera or media is unavailable') }));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Camera or media is unavailable'));
     const start = jest.fn();
     source.handleStreamRequest({ type: 'start', sessionID: 'no-media' } as StreamingRequest, start);
     expect(start).toHaveBeenCalledWith(expect.any(Error));
@@ -47,6 +48,31 @@ describe('camera delegate callbacks', () => {
     expect(stop).toHaveBeenCalledTimes(1);
     expect(api.requestCameraThumbnail).not.toHaveBeenCalled();
     expect(globalThis.fetch).not.toHaveBeenCalled();
+    await source.shutdown();
+  });
+
+  it.each([
+    [false, true, 'Camera is inactive in Apple Home'],
+    [true, false, 'Live viewing is disabled in the plugin'],
+  ] as const)('reports preparation rejection for active=%s and streaming enabled=%s', async (active, enabled, reason) => {
+    const { source, log } = fixture({ enabled });
+    source.setCameraActive(active);
+    const prepare = jest.fn();
+    source.prepareStream({ sessionID: 'PRIVATE_SESSION' } as PrepareStreamRequest, prepare);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining(reason) }));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(reason));
+    expect(JSON.stringify(log.mock.calls)).not.toContain('PRIVATE_SESSION');
+    await source.shutdown();
+  });
+
+  it('reports cached Blink offline status separately from media startup failure', async () => {
+    const { source, log } = fixture({}, () => false, () => true);
+    const prepare = jest.fn();
+    source.prepareStream({ sessionID: 'offline' } as PrepareStreamRequest, prepare);
+    const message = 'Blink reports the camera offline. Check its power and connectivity in the Blink app.';
+    expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ message }));
+    expect(log).toHaveBeenCalledWith(`Stream preparation rejected. ${message}`);
     await source.shutdown();
   });
 

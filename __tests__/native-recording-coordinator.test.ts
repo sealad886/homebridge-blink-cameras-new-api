@@ -270,7 +270,7 @@ describe('native recording FIFO', () => {
     await coordinator.observe(event('missing'));
     await jest.advanceTimersByTimeAsync(60_000);
     for (let index = 1; index <= 10; index++) {
-      await jest.advanceTimersByTimeAsync(5_000);
+      await jest.advanceTimersByTimeAsync(5_000 * 2 ** Math.min(index - 1, 4));
       expect(acquire).toHaveBeenCalledTimes(index + 1);
     }
     await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
@@ -398,7 +398,9 @@ describe('native recording FIFO', () => {
     expect(acquire).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(1);
     expect(acquire).toHaveBeenCalledTimes(2);
-    await jest.advanceTimersByTimeAsync(25);
+    await jest.advanceTimersByTimeAsync(49);
+    expect(acquire).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(1);
 
     expect(acquire).toHaveBeenCalledTimes(3);
     expect(onJobFinished).toHaveBeenCalledWith(expect.objectContaining({ attempts: 3, outcome: 'exhausted' }));
@@ -693,7 +695,7 @@ describe('native recording FIFO', () => {
   it('aborts a cancelled dispatched job but holds its remote fence until verified terminal reconciliation', async () => {
     const first = deferred<NativeRecordingAcquisitionResult>();
     const acquire = jest.fn().mockImplementationOnce(() => first.promise).mockResolvedValue({ status: 'retrieved' });
-    const { coordinator, onJobFinished } = setup({ acquire });
+    const { coordinator, onJobFinished } = setup({ acquire, canCoalesce: () => false });
     await coordinator.observe(event('entry-active'));
     await coordinator.observe(event('entry-queued', { occurredAt: Date.now() + 1 }));
     await coordinator.observe(event('corner', { cameraId: 'corner' }));
