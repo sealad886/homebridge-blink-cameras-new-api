@@ -3,11 +3,11 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed December 14, 2026.
+Reviewed for 2.1.1.
 
-The [UI schema](../config.schema.json) owns selectable settings and validation.
-This guide owns operator explanations and examples; advanced runtime-only fields
-are identified below. Return to the [user guide](../README.md).
+Use the defaults for your first camera. To save Blink clips in Home, follow
+the [recording checklist](#recording-setup-checklist). For changes to an
+existing setup, see the [upgrade guide](native-recording-config-migration.md).
 
 ## Via Homebridge UI
 
@@ -15,8 +15,7 @@ The plugin provides a configuration UI. Open your Homebridge UI in a browser
 using its configured address, then navigate to `Plugins`
 → `Settings` for `@sealad886/homebridge-blink-cameras-new-api`.
 Click Homebridge’s **Save** button after changing settings; selection alone updates
-only the form draft. Apply runtime changes through your normal operator-owned
-child-bridge restart workflow.
+only the form draft. Restart the Blink child bridge to apply your changes.
 
 For sign-in and token-storage behavior, see [authentication](authentication.md).
 Stored sign-in is tested once when the editor opens. A green check indicates a
@@ -311,7 +310,7 @@ can continue. Home controls retention after the plugin offers a recording.
 | `retryIntervalSeconds` | `5` | Integer 1–300. Base discovery retry delay. Repeated remote misses double the delay up to 16 times the base and at most 300 seconds. Local admission deferrals keep the job and its retry budget. |
 | `maxRetries` | `10` | Integer 0–100. Retry ceiling. Set to zero for one discovery attempt. Late-listing follow-up is capped at one even with a larger budget. |
 | `clipLookbackSeconds` | Inherits `maxJobAgeSeconds` | Optional integer 1–86400. How far before each scan's start to include unseen saved clips. |
-| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and for the account's experimental cloud route. Integer 0–3600 in 2.1.0. Version 2.0.1 requires 60–3600. |
+| `catalogRefreshSeconds` | `60` | Minimum Catalog Refresh Interval per Sync Module and for the account's experimental cloud route. Integer 0–3600 in 2.1.1. Version 2.0.1 requires 60–3600. |
 | `maxQueuedJobs` | `128` | Integer 1–1024; bounded event backlog |
 | `maxJobAgeSeconds` | `900` | Integer 1–86400, greater than the initial delay. Limits discovery work from the alert and queue delay from download admission before delivery. |
 | `maxCachedBytes` | `134217728` | Integer 33554432–1073741824; owned downloaded-file budget |

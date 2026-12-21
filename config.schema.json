@@ -211,7 +211,7 @@
           "640 × 360 up to 15 fps",
           "1920 × 1080 up to 30 fps"
         ],
-        "description": "Picture preset for live viewing. Fixed presets also allow a smaller stream for Apple Watch. Apple Home chooses the HomeKit recording format."
+        "description": "Picture preset for live viewing. Apple Home chooses the HomeKit recording format."
       },
       "videoBitrate": {
         "title": "Maximum live-view video bitrate (kbps)",

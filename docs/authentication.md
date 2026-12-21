@@ -3,10 +3,11 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed December 14, 2026.
+Reviewed for 2.1.1.
 
-This guide owns operator sign-in and stored-session recovery. Architecture and
-vendor routing belong to [ADR-001](adr/001-authentication.md).
+If you already signed in, open the plugin settings and check **Overview &
+connection**. A successful connection test means you can keep your session
+when you upgrade. Never share the callback address, even in a support request.
 
 ## Hosted Blink sign-in
 
@@ -30,7 +31,8 @@ a copyable callback in the address bar; no mobile fallback is verified here.
 5. If Blink asks for client or account verification after issuing tokens, enter
    that distinct post-token code in Homebridge. This is not Blink's hosted MFA.
 6. Wait for stored-token connection verification, then continue to the normal
-   plugin schema. Restart Homebridge and confirm the stored session reconnects.
+   camera settings. Choose your cameras, click **Save**, and restart the Blink
+   child bridge. Reopen settings to confirm the stored session reconnects.
 
 For PKCE, callback validation, owner-only token storage, OAuth routing and
 validation boundaries, see [ADR-001](adr/001-authentication.md).

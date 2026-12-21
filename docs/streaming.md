@@ -3,10 +3,12 @@
 [Documentation home](README.md) · [How it works](how-it-works.md) · [Troubleshooting](troubleshooting.md)
 
 
-Last reviewed December 14, 2026. See the [release guide](RELEASE.md) for package
+Reviewed for 2.1.1. See the [release guide](RELEASE.md) for package
 qualification and physical runtime acceptance.
 
-This guide owns external codec requirements, transport, quality and talkback.
+Start with **Automatic (Home chooses)** for live output. Open one camera and check that the
+picture moves. If startup fails, close the viewer and follow the
+[Live View checks](troubleshooting.md#live-video-fails-stutters-or-stops).
 See [configuration](configuration.md) for saving settings and
 [diagnostics](debug_logging_spec.md) for the logging policy.
 
@@ -177,9 +179,13 @@ then check the output-profile and negotiated-format receipt after applying them.
 Publication never changes a running host's settings.
 
 `outputQuality` applies to every camera's HomeKit video output. Default `auto`
-preserves the current capabilities and lets Home choose. Optional `720p15`
+lets Home choose from 14 modes, including 720p and 1080p at both 15 and 30 fps.
+To fit the list in the first 255 bytes Apple devices read, 480×360 is
+advertised at 30 fps only. Cached 15 fps requests for that size still work.
+Optional presets include `720p15`
 (1280×720 with a 15-fps encoding ceiling), `360p15` (640×360 with a 15-fps
-ceiling), and `1080p30` (1920×1080/30) retain the 320×240/15 fallback.
+ceiling), and `1080p30` (1920×1080/30).
+No preset advertises the Apple Watch 320×240/15 mode.
 The low-frame-rate profiles also accept a 30-fps selection at their advertised
 dimensions, while encoding at no more than 15 fps. This follows the maintained
 [Homebridge camera-ffmpeg frame-rate limiting approach](https://github.com/homebridge-plugins/homebridge-camera-ffmpeg/blob/latest/src/streamingDelegate.ts).

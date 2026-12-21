@@ -2,7 +2,7 @@
 
 [Documentation home](README.md) · [Illustrated setup](../output/articles/set-up-blink-cameras-in-apple-home/index.md) · [Recording checklist](configuration.md#recording-setup-checklist)
 
-Last reviewed December 15, 2026.
+Reviewed for 2.1.1.
 
 Homebridge connects your Blink account to Apple Home. This plugin discovers
 devices, publishes HomeKit accessories, and translates controls and media.
@@ -92,7 +92,10 @@ period, including those captured before the alert.
 *Illustrative timeline for the per-camera catch-up design.*
 
 Each motion alert wakes a check for that camera’s eligible, completed Blink
-clips. Alerts can share a catalog check at its originally scheduled time.
+clips. A check can wait up to three extra seconds to include another alert
+from the same camera. Cameras on the same Sync Module can share a catalog.
+Live View takes priority over queued clip requests. An interrupted download
+can restart from the beginning, so opening a live stream may delay a saved clip.
 Corner can queue more clips during an active transfer, then send its oldest
 ready clip when its HomeKit recording slot clears. Entry can transfer its own
 clip concurrently. The visible motion timer runs independently of the recording
