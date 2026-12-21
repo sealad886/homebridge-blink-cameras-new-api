@@ -6,7 +6,7 @@ Watch live video, arm Blink systems, and receive motion alerts in Apple Home.
 With a compatible Sync Module, you can also send saved Blink clips to HomeKit
 Secure Video. Recording is optional and off by default.
 
-`@sealad886/homebridge-blink-cameras-new-api` · Unofficial community plugin
+![](https://raw.githubusercontent.com/sealad886/homebridge-blink-cameras-new-api/main/src/homebridge-ui/public/plugin-icon.png) `@sealad886/homebridge-blink-cameras-new-api` · Unofficial community plugin
 
 [![npm](https://img.shields.io/npm/v/%40sealad886%2Fhomebridge-blink-cameras-new-api.svg)](https://www.npmjs.com/package/@sealad886/homebridge-blink-cameras-new-api)
 [![License](https://img.shields.io/github/license/sealad886/homebridge-blink-cameras-new-api.svg)](https://github.com/sealad886/homebridge-blink-cameras-new-api/blob/main/LICENSE)

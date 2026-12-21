@@ -9,6 +9,13 @@ tracks subsequent acceptance and finding dispositions.
 
 ## [Unreleased]
 
+## [2.1.1-alpha.3] - 2026-12-21
+
+### Changed
+
+- Show the icon submitted for Homebridge verification in plugin settings and the README.
+  Homebridge manages the catalog icon separately. No configuration changes are required.
+
 ## [2.1.1-alpha.2] - 2026-12-21
 
 ### Changed
